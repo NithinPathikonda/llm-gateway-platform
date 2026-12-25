@@ -93,6 +93,7 @@ services:
       - path: .env
         required: false
     environment:
+      GATEWAY_URL: http://gateway:8000
       DATABASE_URL: postgresql://tomato:tomato@postgres:5432/tomato
       REDIS_URL: redis://redis:6379/0
     depends_on:

@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     host: str = "0.0.0.0"
     port: int = 8000
     control_url: str = "http://localhost:8001"
+    gateway_url: str = "http://localhost:8000"
 
     usd_inr: int = 90
     platform_daily_cap_inr: int = 60

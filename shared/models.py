@@ -22,6 +22,8 @@ class ProviderConfig:
     """How to reach one LLM provider.
 
     ``protocol`` selects the adapter: ``openai_compat`` or ``anthropic_messages``.
+    ``eval_spacing_s`` is the pause between eval calls that keeps a run inside the
+    provider's free requests-per-minute limit.
     """
 
     name: str
@@ -30,6 +32,7 @@ class ProviderConfig:
     api_key_env: str
     api_version: str | None = None
     first_token_timeout_s: float = 10.0
+    eval_spacing_s: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -136,6 +139,7 @@ def load_model_registry(path: Path = MODELS_YAML_PATH) -> ModelRegistry:
             api_key_env=cfg["api_key_env"],
             api_version=cfg.get("api_version"),
             first_token_timeout_s=float(cfg.get("first_token_timeout_s", 10.0)),
+            eval_spacing_s=float(cfg.get("eval_spacing_s", 1.0)),
         )
 
     models: list[ModelConfig] = []
