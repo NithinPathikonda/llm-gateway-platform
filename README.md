@@ -4,7 +4,11 @@ One API for using many AI models safely. Apps send OpenAI-style requests to this
 
 **Built by [Nithin Pathikonda](https://github.com/NithinPathikonda) for India AI Open, Round 2.**
 
-> **Status:** all main features are built and checked in local Docker with real models. The public deployment is in progress. [CHECKLIST.md](CHECKLIST.md) shows the exact status of each requirement.
+> **Live:** <https://gateway-production-35172179.up.railway.app>
+>
+> [Refund agent](https://gateway-production-35172179.up.railway.app/agent) · [Dashboard](https://gateway-production-35172179.up.railway.app/admin) (needs a login) · [Health](https://gateway-production-35172179.up.railway.app/healthz)
+>
+> **Status:** all main features are built, checked in local Docker with real models, and deployed. [CHECKLIST.md](CHECKLIST.md) shows what has also been checked on the live site.
 
 ## What it does
 
@@ -178,6 +182,25 @@ uv run python scripts/check_providers.py
 uv run python scripts/check_sdk.py
 ```
 
+## Load test
+
+Measured on 25 December 2026. The goal is an added delay under 50 ms for 95% of requests (p95). This counts only our own work, not the wait for a model or for the cache's similar-question check.
+
+| Test | Complete | p50 | p95 | Max |
+|---|---:|---:|---:|---:|
+| Live site: 50 users for 35 seconds, answers from the cache | 840 of 840 | 9 ms | **18 ms** | 52 ms |
+| Local Docker: 50 streams of about 3 seconds always open, fake model | 492 of 492 | 2 ms | **4 ms** | 10 ms |
+| Live site: 50 requests in the same instant, 3 rounds, answers from the cache | 150 of 150 | 12 to 58 ms | 25, 164 and 82 ms | 167 ms |
+
+- The cache and the fake model are used because free model limits are far too small for a load test.
+- The last test can miss the goal. The gateway runs on one process, so requests that arrive together wait for each other for a moment. None failed. Running more gateway copies would reduce this.
+
+Repeat the first test:
+
+```bash
+GATEWAY_URL=http://localhost:8000 uv run python scripts/load_test.py
+```
+
 ## Deploy on Railway
 
 Postgres runs on Neon; everything else runs on Railway. Create a Redis database and four services from this repo's `Dockerfile`:
@@ -203,7 +226,7 @@ Postgres runs on Neon; everything else runs on Railway. Create a Redis database 
 - The cache was tuned on only 40 question pairs, and the sample eval has only 20 questions.
 - Free models have small daily limits. When all of them run out, requests return 503.
 - The refund agent's daily limit is shared by all visitors.
-- The load test has not been run yet.
+- When many requests arrive in the same instant, the added delay can go above 50 ms (see [Load test](#load-test)).
 
 ## How AI was used
 

@@ -211,7 +211,7 @@ With Redis down, each gateway copy counts limits on its own, so the limits are l
 
 ## At 10 times the traffic
 
-This is the order in which I expect limits to appear. It has not been measured yet.
+This is the order in which I expect limits to appear. Ten times the traffic has not been tested; the [load test](../README.md#load-test) covers 50 users.
 
 1. **Provider quotas.** Free plans allow only about 10 to 15 requests a minute. Paid plans or more providers are the first step.
 2. **Gateway CPU.** One Python process uses one core. Limits, budgets and breakers already live in Redis, so more gateway copies can run side by side.
