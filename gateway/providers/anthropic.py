@@ -263,12 +263,14 @@ class AnthropicAdapter(ProviderAdapter):
         http_client: httpx.AsyncClient,
         base_url: str = "https://api.anthropic.com",
         api_version: str = DEFAULT_ANTHROPIC_VERSION,
+        first_token_timeout_s: float | None = None,
     ) -> None:
         """Store the address, key and API version. The HTTP client is shared, not owned."""
         self._api_key = api_key
         self._client = http_client
         self._base_url = base_url.rstrip("/")
         self._api_version = api_version
+        self._first_token_timeout_s = first_token_timeout_s
 
     def _headers(self) -> dict[str, str]:
         """Return the request headers. They contain the API key, so never log them."""
@@ -511,7 +513,12 @@ class AnthropicAdapter(ProviderAdapter):
 
         # Single absolute first-token deadline: pings, message_start, and thinking never reset it.
         now = time.monotonic()
-        first_token_deadline = now + FIRST_TOKEN_TIMEOUT_S
+        first_timeout = (
+            self._first_token_timeout_s
+            if self._first_token_timeout_s is not None
+            else FIRST_TOKEN_TIMEOUT_S
+        )
+        first_token_deadline = now + first_timeout
         total_deadline = now + TOTAL_TIMEOUT_S
 
         try:

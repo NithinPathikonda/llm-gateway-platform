@@ -24,6 +24,7 @@ class ProviderConfig:
     base_url: str
     api_key_env: str
     api_version: str | None = None
+    first_token_timeout_s: float = 10.0
 
 
 @dataclass(frozen=True)
@@ -108,6 +109,7 @@ def load_model_registry(path: Path = MODELS_YAML_PATH) -> ModelRegistry:
             base_url=cfg["base_url"],
             api_key_env=cfg["api_key_env"],
             api_version=cfg.get("api_version"),
+            first_token_timeout_s=float(cfg.get("first_token_timeout_s", 10.0)),
         )
 
     models: list[ModelConfig] = []

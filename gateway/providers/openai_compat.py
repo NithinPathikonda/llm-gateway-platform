@@ -66,12 +66,14 @@ class OpenAICompatAdapter(ProviderAdapter):
         base_url: str,
         api_key: str,
         http_client: httpx.AsyncClient,
+        first_token_timeout_s: float = FIRST_TOKEN_TIMEOUT_S,
     ) -> None:
         """Store the provider's address and key. The HTTP client is shared, not owned."""
         self.provider_name = provider_name
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key
         self._client = http_client
+        self._first_token_timeout_s = first_token_timeout_s
 
     def _headers(self) -> dict[str, str]:
         """Return the request headers. They contain the API key, so never log them."""
@@ -225,7 +227,7 @@ class OpenAICompatAdapter(ProviderAdapter):
 
         # Single absolute first-token deadline: comments, blanks, and empty chunks never reset it.
         now = time.monotonic()
-        first_token_deadline = now + FIRST_TOKEN_TIMEOUT_S
+        first_token_deadline = now + self._first_token_timeout_s
         total_deadline = now + TOTAL_TIMEOUT_S
 
         try:
@@ -381,12 +383,13 @@ class OpenAICompatAdapter(ProviderAdapter):
                     got_first_content = True
                 yield chunk
 
-            # Truncated stream check: must have seen both a finish_reason and [DONE].
-            if not saw_done or not saw_finish_reason:
+            # A finish_reason without [DONE] is a complete stream; [DONE] without
+            # finish_reason (or EOF without finish_reason) is still an error.
+            if not saw_finish_reason:
                 raise ProviderError(
                     "stream_error",
                     provider=self.provider_name,
-                    message=f"{self.provider_name} stream ended without completion signal",
+                    message=f"{self.provider_name} stream ended without finish_reason",
                 )
         finally:
             # Always close the upstream HTTP stream, including on client disconnect.
