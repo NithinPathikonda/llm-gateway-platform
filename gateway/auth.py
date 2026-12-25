@@ -22,6 +22,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from shared.db import db_connection
 from shared.schemas import APIError
 from shared.security import hash_api_key
 
@@ -30,6 +31,7 @@ logger = logging.getLogger(__name__)
 IN_PROCESS_TTL_S = 5.0
 REDIS_TTL_S = 60
 REDIS_OP_TIMEOUT_S = 0.25
+AUTH_DB_TIMEOUT_S = 3.0
 
 
 @dataclass(frozen=True)
@@ -222,7 +224,7 @@ class KeyAuthenticator:
             raise APIError(503, "service_unavailable", "Authentication backend is unavailable.")
 
         try:
-            async with db_pool.acquire() as conn:
+            async with db_connection(db_pool, AUTH_DB_TIMEOUT_S) as conn:
                 row = await conn.fetchrow(
                     """
                     SELECT

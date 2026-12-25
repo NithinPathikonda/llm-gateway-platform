@@ -18,6 +18,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
+from shared.db import db_connection
 from shared.schemas import APIError, EvalTeamRequest
 from shared.security import hash_api_key
 
@@ -26,6 +27,7 @@ logger = logging.getLogger(__name__)
 MICRO_INR_PER_INR = 1_000_000
 MAX_PG_INT32 = 2_147_483_647
 MAX_BUDGET_INR = 9_000_000_000_000.0  # Keeps budget_micro_inr safely within Postgres BIGINT.
+EVAL_TEAM_DB_TIMEOUT_S = 5.0
 
 router = APIRouter(prefix="/api/eval", tags=["eval"])
 
@@ -114,7 +116,7 @@ async def create_eval_team(request: Request) -> JSONResponse:
     key_prefix = raw_key[:12]
 
     try:
-        async with db_pool.acquire() as conn:
+        async with db_connection(db_pool, EVAL_TEAM_DB_TIMEOUT_S) as conn:
             async with conn.transaction():
                 team_id = await conn.fetchval(
                     """
