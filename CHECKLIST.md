@@ -142,9 +142,9 @@ Verified locally in Docker Compose (plain, stream, chaos, cache hit, 429, blocke
 | Eligible, late, duplicate and high-value refunds handled correctly | ✅ | 🟡 |
 | Refund rules enforced in code, not only in the prompt | ✅ | 🟡 |
 | Agent traces grouped and visible | ✅ | ⬜ |
-| Bonus: MCP server answers "which team spent the most yesterday?" | ✅ | ⬜ |
+| Bonus: MCP server answers "which team spent the most yesterday?" | ✅ | ✅ |
 
-Refund agent verified locally in Docker Compose (`/agent` through gateway proxy, `TOM-1001`..`TOM-1004`, repeat refund rejection, prompt-injection rejection, post-tool Gemini completions, and grouped traces in `/admin/traces`); The MCP server was checked the same way with the official client. The MCP server has not been checked on the public URL yet.
+Refund agent verified locally in Docker Compose (`/agent` through gateway proxy, `TOM-1001`..`TOM-1004`, repeat refund rejection, prompt-injection rejection, post-tool Gemini completions, and grouped traces in `/admin/traces`); The MCP server was checked the same way with the official client. It was then checked on the public URL with the admin token and a team key, and its totals matched the dashboard.
 
 ## M9: Load test and documentation (brief G2)
 
