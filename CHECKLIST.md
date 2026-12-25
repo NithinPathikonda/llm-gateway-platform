@@ -153,7 +153,7 @@ Refund agent verified locally in Docker Compose (`/agent` through gateway proxy,
 | 50 concurrent streams, gateway overhead p95 under 50 ms | ✅ | 🟡 |
 | Method and measured numbers in the README | ✅ | ✅ |
 | README: setup, test login, feature status, known gaps, AI usage | ✅ | ✅ |
-| [Architecture document](docs/ARCHITECTURE.md) with diagram, data model and trade-offs | ✅ | ✅ |
+| [Architecture document](ARCHITECTURE.md) with diagram, data model and trade-offs | ✅ | ✅ |
 
 On the live site, 50 steady users gave a p95 of 18 ms. When all 50 requests arrived in the same instant, p95 ranged from 25 to 164 ms, so Live is marked partly done.
 

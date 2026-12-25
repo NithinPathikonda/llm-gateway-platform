@@ -27,7 +27,7 @@ One API for using many AI models safely. Apps send OpenAI-style requests to this
 | **MCP server** | AI clients can ask "which team spent the most yesterday?" |
 | **Refund agent** | An example app that looks up orders and issues refunds under strict rules |
 
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how each part works and why.
+[ARCHITECTURE.md](ARCHITECTURE.md) explains how each part works and why.
 
 ## Run it locally
 
@@ -231,6 +231,23 @@ Postgres runs on Neon; everything else runs on Railway. Create a Redis database 
 
 [.env.example](.env.example) explains every setting.
 
+## Feature status
+
+| Area | Status |
+|---|---|
+| Gateway API, routing, fallback and circuit breaker | Working |
+| Budgets and rate limits | Working |
+| Privacy, blocked topics and JSON checks | Working, with the gaps below |
+| Semantic cache | Working |
+| Traces and dashboard | Working |
+| Prompts, evals and admin pages | Working |
+| Refund agent | Working |
+| MCP server (bonus) | Working |
+| Load test | Done, with [one case above the goal](#load-test) |
+| Hindi name and address detection, A/B routing, shadow traffic | Not built |
+
+[CHECKLIST.md](CHECKLIST.md) has the details, including what was checked on the live site.
+
 ## Known gaps
 
 - Names, addresses and numbers written as words are not hidden.
@@ -239,12 +256,14 @@ Postgres runs on Neon; everything else runs on Railway. Create a Redis database 
 - The refund agent's daily limit is shared by all visitors.
 - When many requests arrive in the same instant, the added delay can go above 50 ms (see [Load test](#load-test)).
 
-## How AI was used
+## AI usage log
 
 This project was built with AI coding tools, and I want to be clear about that.
 
-- **Me:** set the direction, made the final decisions, and managed the accounts, keys and releases.
-- **Gemini:** wrote most of the implementation and its first tests.
-- **Claude:** planned the design, reviewed each part, fixed bugs, and wrote the prompts, evals and team pages and most of these documents.
+| Who | What |
+|---|---|
+| **Me** | Set the direction, made the final decisions, and managed the accounts, keys and releases |
+| **Gemini** | Wrote most of the implementation and its first tests: the gateway, limits, guardrails, cache, traces, refund agent and MCP server. Also did a security review |
+| **Claude** | Planned the design, reviewed each part, fixed bugs, and wrote the prompts, evals and team pages, the load test and most of these documents |
 
 Each part was tested before it was merged, including against real models.

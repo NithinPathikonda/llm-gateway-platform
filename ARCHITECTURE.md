@@ -1,6 +1,6 @@
 # Architecture
 
-This document explains how Tomato AI Platform works, why it is built this way, and where its limits are. For setup, see the [README](../README.md).
+This document explains how Tomato AI Platform works, why it is built this way, and where its limits are. For setup, see the [README](README.md).
 
 ## The problem
 
@@ -81,7 +81,7 @@ The order matters:
 
 **Where the fast path ends:** when the last byte reaches the client. Saving traces, saving cache entries and running evals all happen outside it.
 
-Main files: [gateway/app.py](../gateway/app.py), [gateway/pipeline.py](../gateway/pipeline.py), [gateway/execution.py](../gateway/execution.py).
+Main files: [gateway/app.py](gateway/app.py), [gateway/pipeline.py](gateway/pipeline.py), [gateway/execution.py](gateway/execution.py).
 
 ## Routing, retries and fallback
 
@@ -183,7 +183,7 @@ erDiagram
     orders ||--o| refunds : has
 ```
 
-Two rules are enforced by the database itself: one refund per order, and one active eval run at a time. The full schema is in [migrations/](../migrations/).
+Two rules are enforced by the database itself: one refund per order, and one active eval run at a time. The full schema is in [migrations/](migrations/).
 
 ## When something breaks
 
@@ -211,7 +211,7 @@ With Redis down, each gateway copy counts limits on its own, so the limits are l
 
 ## At 10 times the traffic
 
-This is the order in which I expect limits to appear. Ten times the traffic has not been tested; the [load test](../README.md#load-test) covers 50 users.
+This is the order in which I expect limits to appear. Ten times the traffic has not been tested; the [load test](README.md#load-test) covers 50 users.
 
 1. **Provider quotas.** Free plans allow only about 10 to 15 requests a minute. Paid plans or more providers are the first step.
 2. **Gateway CPU.** One Python process uses one core. Limits, budgets and breakers already live in Redis, so more gateway copies can run side by side.
