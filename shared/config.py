@@ -2,8 +2,11 @@
 
 from functools import lru_cache
 
-from pydantic import SecretStr, field_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Providers with no free plan: every request to them costs money.
+PAID_PROVIDERS = ("anthropic",)
 
 
 class Settings(BaseSettings):
@@ -31,6 +34,8 @@ class Settings(BaseSettings):
 
     usd_inr: int = 90
     platform_daily_cap_inr: int = 60
+
+    free_tier_only: bool = True
 
     gemini_api_key: SecretStr | None = None
     groq_api_key: SecretStr | None = None
@@ -84,6 +89,14 @@ class Settings(BaseSettings):
         if isinstance(value, str) and value.strip() == "":
             return None
         return value
+
+    @model_validator(mode="after")
+    def _drop_paid_keys(self) -> "Settings":
+        """In free-only mode, forget paid providers' keys so nothing can call them."""
+        if self.free_tier_only:
+            for provider in PAID_PROVIDERS:
+                setattr(self, f"{provider}_api_key", None)
+        return self
 
     def effective_statement_cache_size(self) -> int | None:
         """Return the asyncpg statement cache size, or None to use asyncpg's default.

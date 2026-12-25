@@ -253,3 +253,14 @@ async def test_provider_base_helpers_and_http_client_limits() -> None:
 
     client = create_provider_http_client()
     await client.aclose()
+
+
+def test_free_tier_only_is_the_default_and_drops_paid_keys() -> None:
+    keys = {"gemini_api_key": "g", "groq_api_key": "q", "anthropic_api_key": "a"}
+
+    free = Settings(**keys)
+    assert free.configured_providers() == ["gemini", "groq"]
+    assert free.provider_api_key("anthropic") is None
+
+    paid_allowed = Settings(**keys, free_tier_only=False)
+    assert paid_allowed.configured_providers() == ["gemini", "groq", "anthropic"]

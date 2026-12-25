@@ -15,6 +15,7 @@ FAKE_ANTHROPIC_KEY = "sk-ant-test-secret-key-333"
 
 def _all_keys_settings() -> Settings:
     return Settings(
+        free_tier_only=False,
         gemini_api_key=FAKE_GEMINI_KEY,
         groq_api_key=FAKE_GROQ_KEY,
         anthropic_api_key=FAKE_ANTHROPIC_KEY,
