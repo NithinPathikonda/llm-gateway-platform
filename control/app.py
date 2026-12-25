@@ -18,8 +18,10 @@ from control.eval_hooks import router as eval_hooks_router
 from shared.config import Settings, get_settings
 from shared.db import check_db_health, create_db_pool
 from shared.errors import register_error_handlers
+from shared.pii import install_pii_logging_filter
 
 logger = logging.getLogger(__name__)
+install_pii_logging_filter()
 
 
 def create_control_app(
@@ -28,6 +30,7 @@ def create_control_app(
 ) -> FastAPI:
     """Build the control app. Tests can pass a fake ``db_pool`` instead of using Postgres."""
     cfg = settings or get_settings()
+    install_pii_logging_filter()
     owns_db = db_pool is None
 
     @asynccontextmanager
