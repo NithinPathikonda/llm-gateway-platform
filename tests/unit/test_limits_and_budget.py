@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 import fakeredis.aioredis as fakeredis_aio
 import httpx
 import pytest
+from redis.asyncio import BlockingConnectionPool
 
 from gateway.app import create_app
 from gateway.breaker import CircuitBreaker
@@ -41,6 +42,7 @@ from gateway.usage import (
 )
 from shared.config import Settings
 from shared.models import ModelConfig, get_model_registry
+from shared.redis import create_redis_client
 from shared.schemas import APIError
 from shared.security import hash_api_key
 
@@ -1037,3 +1039,37 @@ async def test_invalid_unicode_is_a_400_and_a_real_disconnect_is_charged() -> No
         broken = {**request, "tools": [{"type": "function", "function": {"name": "\ud83d"}}]}
         assert await call(json.dumps(broken).encode()) == 400
     await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_settlement_retries_and_still_charges_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(budget_module, "SETTLE_RETRY_DELAY_S", 0)
+    redis = fakeredis_aio.FakeRedis(decode_responses=True)
+    clock = FakeClock()
+    bm = BudgetManager(redis, db_pool=FakeBudgetDB({}), clock_ms=clock)
+    reservation = await bm.reserve_team_budget(
+        team_id=1, budget_micro_inr=100, token_budget=None, reserve_inr=60, reserve_tok=9
+    )
+    real_script = bm._settle_script
+    calls = 0
+
+    async def lose_first_reply(**kwargs: Any) -> Any:
+        # The worst case: Redis did the work, but the gateway never heard back.
+        nonlocal calls
+        calls += 1
+        result = await real_script(**kwargs)
+        if calls == 1:
+            raise ConnectionError
+        return result
+
+    bm._settle_script = lose_first_reply
+    await bm.settle(reservation, actual_inr=25, actual_tok=3)
+
+    assert calls == 2
+    assert int(await redis.get(f"bud:1:{ist_month_info(clock())[0]}:inr")) == 25
+    await redis.aclose()
+
+
+def test_redis_client_waits_for_a_free_connection_instead_of_failing() -> None:
+    client = create_redis_client(Settings())
+    assert isinstance(client.connection_pool, BlockingConnectionPool)

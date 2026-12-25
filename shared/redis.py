@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 
-from redis.asyncio import Redis
+from redis.asyncio import BlockingConnectionPool, Redis
 
 from shared.config import Settings
+
+MAX_REDIS_CONNECTIONS = 50
 
 
 def create_redis_client(settings: Settings) -> Redis:
@@ -14,13 +16,19 @@ def create_redis_client(settings: Settings) -> Redis:
 
     The short timeouts stop a slow Redis from holding up requests. No connection is
     made until the first command.
+
+    When all connections are busy, callers wait for one. The library's default pool
+    raises an error instead, which lost work when hundreds of streams ended together.
     """
-    return Redis.from_url(
+    pool = BlockingConnectionPool.from_url(
         settings.redis_url.get_secret_value(),
         decode_responses=True,
         socket_connect_timeout=3.0,
         socket_timeout=3.0,
+        max_connections=MAX_REDIS_CONNECTIONS,
+        timeout=3.0,
     )
+    return Redis.from_pool(pool)
 
 
 async def check_redis_health(client: Redis | None, timeout_s: float = 2.0) -> tuple[bool, str]:
