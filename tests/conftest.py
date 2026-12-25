@@ -13,3 +13,6 @@ def isolate_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(Settings.model_config, "env_file", None)
     for field in Settings.model_fields:
         monkeypatch.delenv(field.upper(), raising=False)
+    # Nothing listens on port 1, so a test can never use a database running on this machine.
+    monkeypatch.setenv("DATABASE_URL", "postgresql://test:test@127.0.0.1:1/test")
+    monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
