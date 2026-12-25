@@ -438,6 +438,11 @@ class TraceRecorder:
         self.route = clean_pg_text(route_name)[:64]
         self.policy = clean_pg_text(policy)[:32]
 
+    def set_prompt(self, name: str, version: int) -> None:
+        """Record which saved prompt and version this request used."""
+        self.prompt_name = name
+        self.prompt_version = version
+
     def set_redacted_request(self, redacted_request: dict[str, Any]) -> None:
         """Attach the already-redacted request body (only called after PII redaction succeeds)."""
         self._redacted_request = redacted_request

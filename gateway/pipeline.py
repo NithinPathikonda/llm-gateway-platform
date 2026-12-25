@@ -1,8 +1,8 @@
 """Handles one chat completion from rate limits and guardrails to the final response byte.
 
 Called by ``gateway/app.py`` right after API-key authentication. Runs in fixed order:
-rate limit -> client JSON schema check -> PII redaction -> blocked topics -> read-only
-budget pre-check -> semantic cache lookup -> budget reservation -> routed provider call
+rate limit -> client JSON schema check -> saved prompt -> PII redaction -> blocked topics
+-> read-only budget pre-check -> semantic cache lookup -> budget reservation -> routed provider call
 (with retries, circuit breaker, chaos, and fallback within one 90-second shared deadline)
 -> optional JSON schema validation and single repair -> budget settlement in ``finally``
 -> background cache write and hit/miss/bypass stat update.
@@ -35,10 +35,11 @@ from gateway.cache import (
     evaluate_cache_eligibility,
 )
 from gateway.execution import CallContext, LiveStream, ProviderCall
-from gateway.guardrails.pii import redact_request
+from gateway.guardrails.pii import redact_request, redact_text
 from gateway.guardrails.schema import run_schema_completion, validate_client_response_format
 from gateway.guardrails.topics import check_blocked_topics
 from gateway.limits import RateLimiter
+from gateway.prompts import apply_prompt, load_prompt
 from gateway.providers.anthropic import AnthropicAdapter
 from gateway.providers.base import TOTAL_TIMEOUT_S, ProviderAdapter, Usage
 from gateway.providers.openai_compat import OpenAICompatAdapter
@@ -130,6 +131,10 @@ async def _choose_candidates(
         APIError: 503 if the team's route allows no known model.
     """
     route, requested = resolve_route(requested_name, auth_ctx, registry)
+    if auth_ctx.pin_model:
+        if requested is None:
+            raise APIError(400, "invalid_request", "This key needs an exact model ID.", param="model")
+        return [requested], requested.id
     ttft_ms: dict[tuple[str, str], float] = {}
     if route.policy == "fastest" and redis_state["ok"]:
         ttft_ms, redis_state["ok"] = await fetch_ttft_map(redis_client, registry)
@@ -232,12 +237,28 @@ async def handle_chat_completions(
     await limiter.check(auth_ctx.key_id, auth_ctx.rpm, redis_state=redis_state)
     schema_spec = validate_client_response_format(body.response_format)
 
+    # Fill in a saved prompt before redaction, so its variables are redacted too.
+    variables_text = ""
+    if body.prompt is not None:
+        prompt = await load_prompt(
+            body.prompt, redis_client=redis_client, db_pool=db_pool, redis_state=redis_state
+        )
+        if recorder is not None:
+            recorder.set_prompt(prompt.name, prompt.version)
+        variables_text = "\n".join(str(value) for value in body.prompt.variables.values())
+        body = apply_prompt(body, prompt)
+
     # 2. Remove personal data. Only the redacted request is used from here on.
     request, pii_redacted = redact_request(body.model_dump(exclude_none=True))
     if recorder is not None:
         recorder.set_redacted_request(request)
+    topic_request = request
+    if variables_text:
+        # The topic check reads only user messages, but variables can hold customer text.
+        variables_message = {"role": "user", "content": redact_text(variables_text)}
+        topic_request = {**request, "messages": [*request["messages"], variables_message]}
     topic_result = await check_blocked_topics(
-        redacted_request=request,
+        redacted_request=topic_request,
         blocked_topics=auth_ctx.blocked_topics,
         team_id=auth_ctx.team_id,
         registry=registry,
