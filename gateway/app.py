@@ -36,6 +36,7 @@ from gateway.budget import BudgetManager
 from gateway.cache import SemanticCache
 from gateway.embeddings import EmbeddingClient, build_embedding_client
 from gateway.guardrails.pii import install_pii_logging_filter
+from gateway.home import home_page
 from gateway.limits import RateLimiter
 from gateway.pipeline import build_provider_adapters, handle_chat_completions
 from gateway.providers.base import (
@@ -241,6 +242,11 @@ def create_app(
         max_body_size=MAX_REQUEST_BYTES,
     )
     register_error_handlers(app)
+
+    @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+    async def home() -> Response:
+        """Show visitors what this site is and where to go."""
+        return home_page()
 
     @app.get("/healthz")
     async def healthz() -> JSONResponse:

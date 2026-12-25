@@ -624,3 +624,19 @@ async def test_proxy_blocks_path_escapes_header_removal_and_huge_bodies() -> Non
                     )
                     assert resp.status_code == 413, path
                 assert len(seen) == forwarded
+
+
+@pytest.mark.asyncio
+async def test_home_page_opens_without_login_and_links_to_the_main_pages() -> None:
+    app = create_app(
+        settings=Settings(), db_pool=FakeAuthDB(), redis_client=FakeRedis(), providers={}
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://public.gateway"
+    ) as client:
+        resp = await client.get("/")
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("text/html")
+        for link in ('href="/agent"', 'href="/admin"', 'href="/healthz"'):
+            assert link in resp.text
+        assert (await client.head("/")).status_code == 200
