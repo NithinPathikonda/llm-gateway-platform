@@ -448,6 +448,7 @@ async def test_gateway_pipeline_edge_cases_and_control_error_paths() -> None:
     async with httpx.AsyncClient() as http_client:
         adapters = build_provider_adapters(
             Settings(
+                free_tier_only=False,
                 gemini_api_key="g",
                 groq_api_key="q",
                 anthropic_api_key="a",
