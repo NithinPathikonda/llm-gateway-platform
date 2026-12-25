@@ -1,4 +1,4 @@
-"""Entry point for the background trace worker process.
+"""Entry point for the background worker process: saves traces and runs evals.
 
 Creates the Postgres pool with exponential retry backoff so the worker survives starting
 before the database is reachable, handles ``SIGTERM`` / ``SIGINT`` gracefully by finishing
@@ -16,10 +16,14 @@ import signal
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import httpx
+
 from shared.config import Settings, get_settings
 from shared.db import create_db_pool
+from shared.models import get_model_registry
 from shared.pii import install_pii_logging_filter
 from shared.redis import create_redis_client
+from worker.evals import EvalWorker
 from worker.traces import TraceWorker
 
 logger = logging.getLogger(__name__)
@@ -78,9 +82,19 @@ async def run_worker(settings: Settings | None = None) -> None:
         if db_pool is None:
             return
         worker = TraceWorker(redis_client=redis_client, db_pool=db_pool)
-        logger.info("Trace worker started (consumer=%s)", worker.consumer_name)
-        await worker.run(stop_event)
-        logger.info("Trace worker shutting down cleanly")
+        logger.info("Worker started (consumer=%s)", worker.consumer_name)
+        async with httpx.AsyncClient() as http_client:
+            eval_worker = EvalWorker(
+                redis_client=redis_client,
+                db_pool=db_pool,
+                http_client=http_client,
+                gateway_url=cfg.gateway_url,
+                registry=get_model_registry(),
+                usd_inr=cfg.usd_inr,
+            )
+            # Separate tasks, so a long eval run never delays the traces.
+            await asyncio.gather(worker.run(stop_event), eval_worker.run(stop_event))
+        logger.info("Worker shutting down cleanly")
     finally:
         if db_pool is not None:
             await db_pool.close()

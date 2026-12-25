@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% from "macros.html" import run_badge %}
+{% block title %}Evals · Tomato AI Control{% endblock %}
+{% block content %}
+<div class="header-row"><h1>Evals</h1><a href="/admin/datasets" class="btn">Datasets</a></div>
+<div class="card">
+  <h2>Compare prompt versions</h2>
+  <p class="metric-sub">Every version answers every question on every model you choose. Free models are slow on purpose: 20 questions, 2 versions and 2 models take about 5 minutes.</p>
+  <form method="post" action="/admin/evals" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="filters">
+      <div class="field"><label for="prompt">Prompt</label>
+        <select id="prompt" name="prompt">{% for p in prompts %}<option value="{{ p.name }}">{{ p.name }} (newest v{{ p.newest }})</option>{% endfor %}</select></div>
+      <div class="field"><label for="versions">Versions</label><input id="versions" name="versions" value="1, 2" maxlength="60" required></div>
+      <div class="field"><label for="dataset_id">Dataset</label>
+        <select id="dataset_id" name="dataset_id">{% for d in datasets %}<option value="{{ d.id }}">{{ d.name }}</option>{% endfor %}</select></div>
+    </div>
+    <fieldset><legend>Models</legend>
+      {% for m in models %}
+      <label class="check"><input type="checkbox" name="models" value="{{ m.id }}"> {{ m.id }} <span class="metric-sub">({{ m.provider }})</span></label>
+      {% endfor %}
+    </fieldset>
+    <div><button class="btn btn-primary">Start</button></div>
+  </form>
+</div>
+<div class="card table-wrap">
+  <h2>Runs</h2>
+  <table>
+    <thead><tr><th>Run</th><th>Prompt</th><th>Versions</th><th>Models</th><th>Dataset</th><th>Status</th><th>Started</th></tr></thead>
+    <tbody>
+      {% for r in runs %}
+      <tr>
+        <td><a href="/admin/evals/{{ r.id }}">#{{ r.id }}</a></td><td>{{ r.prompt }}</td>
+        <td>{% for v in r.versions %}v{{ v }} {% endfor %}</td><td class="mono">{{ r.models | join(', ') }}</td>
+        <td>{{ r.dataset }}</td><td>{{ run_badge(r.status) }}</td><td>{{ r.created_at | ist }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7">No runs yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

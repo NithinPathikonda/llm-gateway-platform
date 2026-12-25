@@ -49,7 +49,8 @@ class AuthContext:
     """The authenticated key and its team's settings. Never contains the raw key.
 
     Money is in integer micro-rupees: 1 rupee = 1,000,000. ``token_budget`` is None
-    when the team has no token limit.
+    when the team has no token limit. ``pin_model`` marks a key made for an eval run: only
+    the requested model may answer.
     """
 
     key_id: int
@@ -64,6 +65,7 @@ class AuthContext:
     cache_ttl_s: int
     default_route_id: int | None
     routes: list[RouteConfig] = field(default_factory=list)
+    pin_model: bool = False
 
 
 def _parse_routes(raw_routes: Any) -> list[RouteConfig]:
@@ -128,6 +130,7 @@ def _auth_context_from_dict(data: dict[str, Any]) -> AuthContext:
             int(data["default_route_id"]) if data.get("default_route_id") is not None else None
         ),
         routes=routes,
+        pin_model=bool(data.get("pin_model", False)),
     )
 
 
@@ -232,6 +235,7 @@ class KeyAuthenticator:
                         k.team_id,
                         k.rpm,
                         k.revoked_at,
+                        k.pin_model,
                         t.name AS team_name,
                         t.budget_micro_inr,
                         t.token_budget,
@@ -289,6 +293,7 @@ class KeyAuthenticator:
                 int(row["default_route_id"]) if row["default_route_id"] is not None else None
             ),
             routes=_parse_routes(raw_routes),
+            pin_model=bool(row.get("pin_model", False)),
         )
 
         # Populate Redis (best-effort, 250 ms cap) and local cache. Neither stores the raw key.

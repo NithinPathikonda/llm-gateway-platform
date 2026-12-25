@@ -3,7 +3,7 @@
 Serves:
     GET  /healthz                  Postgres connectivity check.
     *    /api/eval/*               Automated evaluation hooks (when EVAL_HOOKS_ENABLED=true).
-    *    /admin, /admin/*          Login, observability dashboard, and trace explorer.
+    *    /admin, /admin/*          Login, dashboard, traces, teams, prompts, and evals.
 """
 
 from __future__ import annotations
@@ -20,6 +20,10 @@ from fastapi.responses import JSONResponse
 from control.auth import LoginRateLimiter
 from control.dashboard import _build_jinja_env, router as dashboard_router
 from control.eval_hooks import router as eval_hooks_router
+from control.eval_pages import router as eval_pages_router
+from control.pages import register_page_errors
+from control.prompt_pages import router as prompt_pages_router
+from control.team_pages import router as team_pages_router
 from shared.config import Settings, get_settings
 from shared.db import check_db_health, create_db_pool
 from shared.errors import register_error_handlers
@@ -86,6 +90,9 @@ def create_control_app(
     register_error_handlers(app)
     app.include_router(eval_hooks_router)
     app.include_router(dashboard_router)
+    register_page_errors(app)
+    for page_router in (team_pages_router, prompt_pages_router, eval_pages_router):
+        app.include_router(page_router)
 
     @app.get("/healthz")
     async def healthz() -> JSONResponse:

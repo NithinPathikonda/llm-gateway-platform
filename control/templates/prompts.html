@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Prompts · Tomato AI Control{% endblock %}
+{% block content %}
+<div class="header-row"><h1>Prompts</h1></div>
+<div class="card table-wrap">
+  <table>
+    <thead><tr><th>Name</th><th>Live version</th><th>Newest version</th></tr></thead>
+    <tbody>
+      {% for p in prompts %}
+      <tr>
+        <td><a href="/admin/prompts/{{ p.name }}">{{ p.name }}</a></td>
+        <td>{% if p.live_version %}<span class="badge badge-ok">v{{ p.live_version }}</span>{% else %}—{% endif %}</td>
+        <td>v{{ p.newest }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="3">No prompts yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<div class="card">
+  <h2>New prompt</h2>
+  <form method="post" action="/admin/prompts" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field"><label for="name">Name</label>
+      <input id="name" name="name" maxlength="64" pattern="[a-z0-9][a-z0-9_\-]*" placeholder="order-helper" required></div>
+    <div class="field"><label for="template">Template. Write variables as {{ '{{name}}' }}</label>
+      <textarea id="template" name="template" rows="6" maxlength="8000" required></textarea></div>
+    <div><button class="btn btn-primary">Create</button></div>
+  </form>
+</div>
+{% endblock %}

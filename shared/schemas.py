@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 
 class StreamOptions(BaseModel):
@@ -36,17 +36,26 @@ class ChatMessage(BaseModel):
     tool_call_id: str | None = None
 
 
+class PromptReference(BaseModel):
+    """A saved prompt to use, with its variables. Without a version, the live one is used."""
+
+    name: str
+    variables: dict[str, str | int | float | bool] = Field(default_factory=dict)
+    version: int | None = Field(default=None, ge=1, le=2_147_483_647)
+
+
 class ChatCompletionRequest(BaseModel):
     """Body of POST /v1/chat/completions, in OpenAI's format.
 
-    Only ``messages`` is required. Unknown fields are accepted here, and each provider
-    adapter then sends only the fields it supports.
+    Only ``messages`` is required, and only if there is no ``prompt``. Unknown fields are
+    accepted here, and each provider adapter then sends only the fields it supports.
     """
 
     model_config = ConfigDict(extra="allow")
 
     model: str = "auto"
-    messages: list[ChatMessage] = Field(min_length=1)
+    prompt: PromptReference | None = None
+    messages: list[ChatMessage] = Field(default_factory=list, validate_default=True)
     stream: bool = False
     stream_options: StreamOptions | None = None
     tools: list[dict[str, Any]] | None = None
@@ -57,6 +66,16 @@ class ChatCompletionRequest(BaseModel):
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     top_p: float | None = Field(default=None, ge=0.0, le=1.0)
     stop: str | list[str] | None = None
+
+    @field_validator("messages")
+    @classmethod
+    def _need_messages_or_prompt(
+        cls, value: list[ChatMessage], info: ValidationInfo
+    ) -> list[ChatMessage]:
+        """Require at least one message unless a saved prompt supplies the text."""
+        if not value and info.data.get("prompt") is None:
+            raise ValueError("At least one message is required.")
+        return value
 
 
 class EvalTeamRequest(BaseModel):

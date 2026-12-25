@@ -98,6 +98,7 @@ def test_initial_migration_contains_all_required_tables_and_indexes() -> None:
     assert [m.name for m in migrations] == [
         "001_initial_schema.sql",
         "002_semantic_cache.sql",
+        "003_prompts_and_evals.sql",
     ]
 
     sql = migrations[0].read_text(encoding="utf-8")
@@ -170,7 +171,11 @@ async def test_run_migrations_is_idempotent_and_sets_pooler_cache_size(
     settings = Settings(database_url="postgresql://u:p@ep-test-pooler.aws.neon.tech/db")
 
     first = await run_migrations(settings)
-    assert first == ["001_initial_schema.sql", "002_semantic_cache.sql"]
+    assert first == [
+        "001_initial_schema.sql",
+        "002_semantic_cache.sql",
+        "003_prompts_and_evals.sql",
+    ]
     assert connect_calls[0]["statement_cache_size"] == 0
     assert closed is True
 

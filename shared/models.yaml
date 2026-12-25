@@ -6,10 +6,12 @@ providers:
     protocol: openai_compat
     base_url: "https://generativelanguage.googleapis.com/v1beta/openai/"
     api_key_env: "GEMINI_API_KEY"
+    eval_spacing_s: 4.5 # free limit is about 15 requests a minute
   groq:
     protocol: openai_compat
     base_url: "https://api.groq.com/openai/v1"
     api_key_env: "GROQ_API_KEY"
+    eval_spacing_s: 6.5 # free limit is 10 requests a minute for each model
   anthropic:
     protocol: anthropic_messages
     base_url: "https://api.anthropic.com"
@@ -21,6 +23,7 @@ providers:
     base_url: "https://openrouter.ai/api/v1"
     api_key_env: "OPENROUTER_API_KEY"
     first_token_timeout_s: 30
+    eval_spacing_s: 3.5
 
 models:
   - id: "gemini-3.5-flash-lite"

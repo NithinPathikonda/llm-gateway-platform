@@ -6,9 +6,9 @@ The single source of truth for progress.
 - **Live:** the behaviour was checked on the deployed URL.
 - ✅ done · 🟡 partly done · ⬜ not done or not confirmed
 
-Do not mark something done because the code looks right. Last reviewed: 25 Dec 2026, with 172 unit tests passing and local Docker Compose end-to-end verification completed across gateway, control, worker, Postgres, and Redis (public deployment not yet verified).
+Do not mark something done because the code looks right. Last reviewed: 25 Dec 2026, with 187 unit tests passing and local Docker Compose end-to-end verification completed across gateway, control, worker, Postgres, and Redis (public deployment not yet verified).
 
-**Next:** M7 (prompt registry, evals, and team management UI) and M8 (refund agent).
+**Next:** M8 (refund agent), then the public deployment.
 
 ## Scoring map
 
@@ -123,13 +123,13 @@ Verified locally in Docker Compose (plain, stream, chaos, cache hit, 429, blocke
 
 | Item | Built | Live |
 |---|:-:|:-:|
-| Immutable prompt versions with variables | ⬜ | ⬜ |
-| Eval datasets | ⬜ | ⬜ |
-| Background run: v1 and v2 on 2 models | ⬜ | ⬜ |
-| Report compares accuracy, latency and cost | ⬜ | ⬜ |
-| Promotion changes the next request without a deploy | ⬜ | ⬜ |
-| Fallback off during evals, so results belong to the right model | ⬜ | ⬜ |
-| Admin UI for teams, keys, budgets and policies | ⬜ | ⬜ |
+| Immutable prompt versions with variables | ✅ | ⬜ |
+| Eval datasets | ✅ | ⬜ |
+| Background run: v1 and v2 on 2 models | ✅ | ⬜ |
+| Report compares accuracy, latency and cost | ✅ | ⬜ |
+| Promotion changes the next request without a deploy | ✅ | ⬜ |
+| Fallback off during evals, so results belong to the right model | ✅ | ⬜ |
+| Admin UI for teams, keys, budgets and policies | ✅ | ⬜ |
 
 ## M8: Refund agent and MCP server (brief M8, bonus)
 

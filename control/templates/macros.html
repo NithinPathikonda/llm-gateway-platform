@@ -1,0 +1,1 @@
+{% macro run_badge(status) %}<span class="badge badge-{{ {'completed': 'ok', 'failed': 'err', 'partial': 'warn'}.get(status, 'neutral') }}">{{ status }}</span>{% endmacro %}

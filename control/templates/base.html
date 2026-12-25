@@ -191,7 +191,9 @@
     }
     .field { display: flex; flex-direction: column; gap: 0.25rem; }
     .field label { font-size: 0.8rem; color: var(--muted); font-weight: 600; }
-    input, select {
+    input, select, textarea {
+      font-family: inherit;
+      max-width: 100%;
       padding: 0.4rem 0.6rem;
       border: 1px solid var(--border);
       border-radius: 6px;
@@ -217,6 +219,28 @@
       border-radius: 8px;
       padding: 0.85rem 1rem;
     }
+    .stack { display: flex; flex-direction: column; gap: 0.85rem; }
+    textarea { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    fieldset { border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem 0.85rem; margin: 0.75rem 0; min-width: 0; }
+    fieldset.plain { border: 0; padding: 0; margin: 0; }
+    legend { font-size: 0.8rem; color: var(--muted); font-weight: 600; }
+    .check { display: inline-flex; align-items: center; gap: 0.35rem; margin: 0.25rem 1rem 0.25rem 0; }
+    .notice {
+      padding: 0.75rem 1rem;
+      border-radius: 8px;
+      margin-bottom: 1rem;
+      background: var(--ok-bg);
+      color: var(--ok-fg);
+    }
+    .diff {
+      margin-top: 0.85rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.84rem;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .diff-added { background: var(--ok-bg); color: var(--ok-fg); }
+    .diff-removed { background: var(--err-bg); color: var(--err-fg); }
     .defs ul { margin: 0.35rem 0 0; padding-left: 1.2rem; }
   </style>
 </head>
@@ -228,6 +252,9 @@
       <nav class="nav">
         <a href="/admin" class="{% if active_nav == 'dashboard' %}active{% endif %}">Dashboard</a>
         <a href="/admin/traces" class="{% if active_nav == 'traces' %}active{% endif %}">Traces</a>
+        <a href="/admin/teams" class="{% if active_nav == 'teams' %}active{% endif %}">Teams</a>
+        <a href="/admin/prompts" class="{% if active_nav == 'prompts' %}active{% endif %}">Prompts</a>
+        <a href="/admin/evals" class="{% if active_nav == 'evals' %}active{% endif %}">Evals</a>
         <span class="role-pill">{{ session.role }}</span>
         <form method="post" action="/admin/logout" style="margin:0;display:inline;">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

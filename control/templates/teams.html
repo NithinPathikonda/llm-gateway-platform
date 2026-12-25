@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Teams · Tomato AI Control{% endblock %}
+{% block content %}
+<div class="header-row"><h1>Teams</h1></div>
+<div class="card">
+  <h2>New team</h2>
+  <form method="post" action="/admin/teams" class="filters">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field"><label for="name">Name</label><input id="name" name="name" maxlength="80" required></div>
+    <div class="field"><label for="budget_inr">Monthly budget in ₹ (maximum {{ '{:,}'.format(max_budget) }})</label><input id="budget_inr" name="budget_inr" inputmode="decimal" value="20" required></div>
+    <button class="btn btn-primary">Create</button>
+  </form>
+</div>
+<div class="card table-wrap">
+  <table>
+    <thead><tr><th>Team</th><th class="num">Active keys</th><th class="num">Spent this month</th><th class="num">Monthly budget</th><th>Created by</th></tr></thead>
+    <tbody>
+      {% for t in teams %}
+      <tr>
+        <td><a href="/admin/teams/{{ t.id }}">{{ t.name }}</a>{% if t.is_eval %} <span class="badge badge-neutral">test</span>{% endif %}</td>
+        <td class="num">{{ t['keys'] }}</td><td class="num">{{ t.spent_micro_inr | inr }}</td><td class="num">{{ t.budget_micro_inr | inr }}</td><td>{{ t.created_by }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5">No teams yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}
