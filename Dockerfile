@@ -14,6 +14,7 @@ COPY shared ./shared
 COPY migrations ./migrations
 COPY gateway ./gateway
 COPY control ./control
+COPY worker ./worker
 COPY scripts ./scripts
 
 ENV HOST=0.0.0.0
