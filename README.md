@@ -147,6 +147,7 @@ Every error has the same shape: `{"error": {"message", "type", "param", "code"}}
 |---|---|
 | 400 | `invalid_request`, `blocked_topic`, `missing_prompt_variable` |
 | 401 | `invalid_api_key` |
+| 413 | `invalid_request` (the request is larger than 4 MB) |
 | 422 | `schema_validation_failed` |
 | 429 | `rate_limit_exceeded`, `budget_exceeded`, `token_budget_exceeded` |
 | 503 | `all_providers_failed`, `service_unavailable` |
@@ -181,7 +182,7 @@ uv sync
 uv run pytest -q
 ```
 
-The 201 tests use fakes, so they need no network, database or keys. Running code outside Docker needs Python 3.15 and [uv](https://docs.astral.sh/uv/).
+The 202 tests use fakes, so they need no network, database or keys. Running code outside Docker needs Python 3.15 and [uv](https://docs.astral.sh/uv/).
 
 These call real providers and use free quota:
 
