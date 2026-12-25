@@ -1,4 +1,6 @@
 -- Atomic budget reservation (used for both team monthly budgets and platform daily cap).
+-- Used by gateway/budget.py before calling any provider. Runs in Lua so parallel requests
+-- cannot race past the team or platform spending limit.
 -- KEYS[1]: settled INR key  (bud:{team}:{yyyymm}:inr)
 -- KEYS[2]: settled tok key  (bud:{team}:{yyyymm}:tok)
 -- KEYS[3]: reservations hash (bud:{team}:{yyyymm}:res)

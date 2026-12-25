@@ -1,4 +1,9 @@
-"""Postgres connection pool and health check."""
+"""Postgres connection pool creation and health check.
+
+Used at startup and on ``/healthz`` by both ``gateway/app.py`` and ``control/app.py``.
+Uses ``asyncpg`` directly (no ORM) and disables prepared-statement caching automatically
+for pooled Neon URLs so connection switching cannot break prepared statements.
+"""
 
 from __future__ import annotations
 

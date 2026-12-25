@@ -82,12 +82,14 @@ Unknown models currently use the cheapest configured model. Team policy arrives 
 
 | Item | Built | Live |
 |---|:-:|:-:|
-| Phone, email, Aadhaar and PAN redacted before the provider | ⬜ | ⬜ |
-| Redaction covers system text, tool arguments and tool results | ⬜ | ⬜ |
-| No PII in logs, traces or cache | ⬜ | ⬜ |
-| Blocked topics refused, including paraphrases | ⬜ | ⬜ |
-| JSON schema validated, with exactly one repair retry | ⬜ | ⬜ |
-| Order IDs and prices are not mistaken for PII | ⬜ | ⬜ |
+| Phone, email, Aadhaar and PAN redacted before the provider | ✅ | ⬜ |
+| Redaction covers system text, tool arguments and tool results | ✅ | ⬜ |
+| No PII in logs, traces or cache | 🟡 | ⬜ |
+| Blocked topics refused, including paraphrases | ✅ | ⬜ |
+| JSON schema validated, with exactly one repair retry | ✅ | ⬜ |
+| Order IDs and prices are not mistaken for PII | ✅ | ⬜ |
+
+Logs are redacted process-wide (gateway and control); `redact_text()` and the `pii_redacted` flag are ready for cache (M5) and traces (M6).
 
 ## M5: Semantic cache (brief M4)
 

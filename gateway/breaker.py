@@ -63,6 +63,7 @@ class BreakerDecision:
 
     @property
     def is_probe(self) -> bool:
+        """Return True if this decision granted the single half-open recovery probe."""
         return self.state == "half_open" and self.probe_token is not None
 
 
@@ -98,6 +99,7 @@ class CircuitBreaker:
 
     @staticmethod
     def _prefix(*, team_id: int | None, is_chaos: bool) -> str:
+        """Return the Redis key prefix, isolating chaos failures per team."""
         if is_chaos and team_id is not None:
             return f"cb:chaos:{team_id}"
         return "cb:live"
@@ -111,10 +113,12 @@ class CircuitBreaker:
         team_id: int | None = None,
         is_chaos: bool = False,
     ) -> tuple[str, str, str]:
+        """Return the ``(state_key, events_key, probe_key)`` tuple for a candidate."""
         base = f"{cls._prefix(team_id=team_id, is_chaos=is_chaos)}:{provider}:{model}"
         return f"{base}:state", f"{base}:events", f"{base}:probe"
 
     def _now_arg(self) -> str:
+        """Return the test clock override in epoch ms, or empty string to use Redis TIME."""
         return str(int(self._clock_ms())) if self._clock_ms is not None else ""
 
     async def check(

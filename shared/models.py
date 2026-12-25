@@ -1,4 +1,9 @@
-"""Loads the provider and model list from shared/models.yaml."""
+"""Loads the provider and model catalog from ``shared/models.yaml``.
+
+Used by ``gateway/app.py``, ``gateway/router.py``, ``gateway/pipeline.py``, and
+``gateway/guardrails/topics.py`` to look up prices, quality ranks, timeouts, and adapter
+protocols. Missing required fields fail immediately at load time rather than mid-request.
+"""
 
 from __future__ import annotations
 

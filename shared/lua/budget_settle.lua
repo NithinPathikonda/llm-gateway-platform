@@ -1,4 +1,6 @@
 -- Atomic budget settlement: remove reservation and add real spend exactly once.
+-- Used by gateway/budget.py in finally blocks after every call. Checking HDEL first makes
+-- retries idempotent so a reservation is never charged twice.
 -- KEYS[1]: settled INR key  (bud:{team}:{yyyymm}:inr)
 -- KEYS[2]: settled tok key  (bud:{team}:{yyyymm}:tok)
 -- KEYS[3]: reservations hash (bud:{team}:{yyyymm}:res)

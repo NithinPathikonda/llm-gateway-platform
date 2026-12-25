@@ -1,4 +1,9 @@
-"""Redis client and health check."""
+"""Async Redis client factory and ``/healthz`` connectivity check.
+
+Used at startup by ``gateway/app.py`` and shared across auth caching, rate limiting,
+budgets, circuit breakers, TTFT tracking, and topic-verdict caching. Uses a blocking
+connection pool so bursts wait briefly instead of failing with max-connections errors.
+"""
 
 from __future__ import annotations
 

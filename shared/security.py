@@ -1,4 +1,8 @@
-"""Security helpers used by both the gateway and the control service."""
+"""API key generation and SHA-256 hashing shared by gateway and control services.
+
+``control/eval_hooks.py`` generates raw keys once and stores only their SHA-256 hash;
+``gateway/auth.py`` hashes incoming Bearer tokens to look them up without storing raw keys.
+"""
 
 from __future__ import annotations
 

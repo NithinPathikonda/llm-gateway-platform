@@ -1,4 +1,9 @@
-"""Model routing, policy ordering, provider diversity, TTFT tracking, and chaos parsing."""
+"""Model routing, policy ordering, provider diversity, TTFT tracking, and chaos parsing.
+
+Called by ``gateway/pipeline.py`` after guardrails to turn a requested model name or
+``route:<name>`` into an ordered list of candidate models, and by ``gateway/guardrails/topics.py``
+to interleave classifier candidates across providers.
+"""
 
 from __future__ import annotations
 
@@ -40,7 +45,7 @@ def resolve_route(
 ) -> tuple[RouteConfig, ModelConfig | None]:
     """Resolve the active team route and optional explicitly requested model.
 
-    Rules (Section 3):
+    Rules:
     - Known model ID -> try that model first, then fall back using the team's default route.
     - ``route:<name>`` -> that named team route; if unknown, fall back to the team's default route.
     - Anything else (including ``auto``) -> the team's default route.

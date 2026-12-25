@@ -1,4 +1,6 @@
 -- Atomic circuit-breaker check + half-open single-probe acquisition.
+-- Used by gateway/breaker.py before each provider attempt. Runs in Lua so only one
+-- concurrent caller can claim the half-open recovery probe lock (SET NX EX).
 -- KEYS[1]: state hash key   ({prefix}:{provider}:{model}:state)
 -- KEYS[2]: probe lock key   ({prefix}:{provider}:{model}:probe)
 -- ARGV[1]: optional now_ms override (empty string -> Redis server TIME)
