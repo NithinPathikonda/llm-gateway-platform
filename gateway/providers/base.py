@@ -9,7 +9,9 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from http.cookiejar import Cookie, CookieJar, DefaultCookiePolicy
 from typing import Any
+from urllib.request import Request as UrllibRequest
 
 import httpx
 
@@ -31,15 +33,40 @@ NON_STREAMING_TIMEOUT = httpx.Timeout(
 )
 
 
+class NoCookiesPolicy(DefaultCookiePolicy):
+    """Cookie policy that refuses to store ``Set-Cookie`` or attach jar cookies.
+
+    Shared HTTP clients talk on behalf of many unrelated callers, so retaining any
+    upstream cookie in a client jar could leak state across tenants or visitors.
+    """
+
+    def set_ok(self, cookie: Cookie, request: UrllibRequest) -> bool:
+        """Never store cookies received in upstream ``Set-Cookie`` headers."""
+        return False
+
+    def return_ok(self, cookie: Cookie, request: UrllibRequest) -> bool:
+        """Never attach stored cookies from the jar to outgoing requests."""
+        return False
+
+
+def disable_client_cookies(client: httpx.AsyncClient) -> httpx.AsyncClient:
+    """Enforce ``NoCookiesPolicy`` and clear any existing jar entries on ``client``."""
+    client.cookies.jar.set_policy(NoCookiesPolicy())
+    client.cookies.jar.clear()
+    return client
+
+
 def create_provider_http_client(
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> httpx.AsyncClient:
-    """Create the HTTP client shared by all provider and control-service calls.
+    """Create the HTTP client shared by all provider and embedding calls.
 
     Sharing one client reuses open connections, which avoids a new TLS handshake on
-    every request. Tests can pass a fake ``transport`` to avoid the network.
+    every request. Cookie storage is disabled so upstream ``Set-Cookie`` headers are
+    never retained. Tests can pass a fake ``transport`` to avoid the network.
     """
     return httpx.AsyncClient(
+        cookies=CookieJar(policy=NoCookiesPolicy()),
         limits=httpx.Limits(
             max_connections=MAX_HTTP_CONNECTIONS,
             max_keepalive_connections=100,
