@@ -57,14 +57,14 @@ Unknown models currently use the cheapest configured model. Team policy arrives 
 
 | Item | Built | Live |
 |---|:-:|:-:|
-| `cheapest`, `fastest` and `best` policies per route | ⬜ | ⬜ |
-| `auto` and unknown models follow the team's policy | ⬜ | ⬜ |
-| Fallback on 429, 5xx, timeout and connection errors | ⬜ | ⬜ |
-| Retries with backoff and jitter; other 4xx are not retried | ⬜ | ⬜ |
-| Breaker opens, allows one half-open probe, then closes | ⬜ | ⬜ |
-| Chaos on each provider still returns 200, plain and streaming | ⬜ | ⬜ |
-| Chaos never opens the shared breaker | ⬜ | ⬜ |
-| `X-Tomato-Fallback` reports the truth | ⬜ | ⬜ |
+| `cheapest`, `fastest` and `best` policies per route | ✅ | ⬜ |
+| `auto` and unknown models follow the team's policy | ✅ | ⬜ |
+| Fallback on 429, 5xx, timeout and connection errors | ✅ | ⬜ |
+| Retries with backoff and jitter; other 4xx are not retried | ✅ | ⬜ |
+| Breaker opens, allows one half-open probe, then closes | ✅ | ⬜ |
+| Chaos on each provider still returns 200, plain and streaming | ✅ | ⬜ |
+| Chaos never opens the shared breaker | ✅ | ⬜ |
+| `X-Tomato-Fallback` reports the truth | ✅ | ⬜ |
 
 ## M3: Budgets and rate limits (brief M3)
 
