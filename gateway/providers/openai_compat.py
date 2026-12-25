@@ -112,6 +112,23 @@ def _fix_streamed_tool_calls(choice: dict[str, Any], index_by_id: dict[str, int]
         choice["finish_reason"] = "tool_calls"
 
 
+def _extract_json_validate_failed(resp: httpx.Response) -> tuple[bool, str | None]:
+    """Detect Groq's 400 ``json_validate_failed`` (bad model JSON, not bad client request)."""
+    if resp.status_code != 400:
+        return False, None
+    try:
+        body = resp.json()
+    except ValueError:
+        return False, None
+    if not isinstance(body, dict):
+        return False, None
+    err = body.get("error")
+    if isinstance(err, dict) and err.get("code") == "json_validate_failed":
+        failed_gen = err.get("failed_generation")
+        return True, str(failed_gen) if failed_gen is not None else None
+    return False, None
+
+
 class OpenAICompatAdapter(ProviderAdapter):
     """Calls one provider's /chat/completions endpoint."""
 
@@ -207,12 +224,15 @@ class OpenAICompatAdapter(ProviderAdapter):
             ) from exc
 
         if resp.status_code != 200:
+            is_bad_json, failed_gen = _extract_json_validate_failed(resp)
+            kind = "invalid_json_output" if is_bad_json else classify_http_status(resp.status_code)
             raise ProviderError(
-                classify_http_status(resp.status_code),
+                kind,
                 provider=self.provider_name,
                 status=resp.status_code,
                 retry_after=parse_retry_after(resp.headers),
                 message=safe_error_snippet(resp, self._api_key),
+                failed_generation=failed_gen,
             )
 
         try:
@@ -308,12 +328,19 @@ class OpenAICompatAdapter(ProviderAdapter):
         try:
             if resp.status_code != 200:
                 await resp.aread()
+                is_bad_json, failed_gen = _extract_json_validate_failed(resp)
+                kind = (
+                    "invalid_json_output"
+                    if is_bad_json
+                    else classify_http_status(resp.status_code)
+                )
                 raise ProviderError(
-                    classify_http_status(resp.status_code),
+                    kind,
                     provider=self.provider_name,
                     status=resp.status_code,
                     retry_after=parse_retry_after(resp.headers),
                     message=safe_error_snippet(resp, self._api_key),
+                    failed_generation=failed_gen,
                 )
 
             got_first_content = False
