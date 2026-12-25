@@ -75,7 +75,7 @@ def resolve_route(
     return default_route, None
 
 
-def _interleave_by_provider(models: list[ModelConfig]) -> list[ModelConfig]:
+def interleave_by_provider(models: list[ModelConfig]) -> list[ModelConfig]:
     """Reorder candidates so consecutive attempts prefer a different provider.
 
     Preserves relative policy order within each provider and keeps the first-choice
@@ -135,8 +135,8 @@ def build_candidate_order(
         pool.sort(key=lambda m: (m.cheapest_score, m.default_ttft_ms))
 
     if requested_model is not None:
-        return _interleave_by_provider([requested_model, *pool])
-    return _interleave_by_provider(pool)
+        return interleave_by_provider([requested_model, *pool])
+    return interleave_by_provider(pool)
 
 
 async def fetch_ttft_map(

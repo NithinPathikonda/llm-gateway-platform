@@ -21,12 +21,10 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
-from gateway.breaker import BreakerDecision, CircuitBreaker, should_count_error
-from gateway.providers.base import ProviderAdapter, ProviderError
-from gateway.router import _interleave_by_provider
-from gateway.usage import extract_plain_output
-from shared.config import PAID_PROVIDERS
-from shared.models import ModelConfig, ModelRegistry
+from gateway.breaker import CircuitBreaker
+from gateway.classifier import build_classifier_candidates, run_free_tier_classifier
+from gateway.providers.base import ProviderAdapter
+from shared.models import ModelRegistry
 from shared.schemas import APIError
 
 logger = logging.getLogger(__name__)
@@ -125,29 +123,6 @@ def match_blocked_keyword(text: str, blocked_topics: list[str]) -> str | None:
             if left_ok and right_ok:
                 return cleaned
     return None
-
-
-def build_classifier_candidates(
-    registry: ModelRegistry,
-    adapters: dict[str, ProviderAdapter],
-) -> list[ModelConfig]:
-    """Order classifier models: never PAID, cheapest first, quality_rank 0 always last."""
-    primary: list[ModelConfig] = []
-    rank_zero: list[ModelConfig] = []
-
-    for model in registry.models:
-        if model.provider in PAID_PROVIDERS:
-            continue
-        if model.provider not in adapters:
-            continue
-        if model.quality_rank == 0:
-            rank_zero.append(model)
-        else:
-            primary.append(model)
-
-    primary.sort(key=lambda m: (m.cheapest_score, m.default_ttft_ms))
-    rank_zero.sort(key=lambda m: (m.cheapest_score, m.default_ttft_ms))
-    return [*_interleave_by_provider(primary), *rank_zero]
 
 
 def build_classifier_request(user_text: str, blocked_topics: list[str]) -> dict[str, Any]:
@@ -324,104 +299,18 @@ async def check_blocked_topics(
     if request_deadline is not None:
         classifier_deadline = min(classifier_deadline, request_deadline)
 
-    candidates = build_classifier_candidates(registry, adapters)
     classifier_req = build_classifier_request(user_text, topics)
-    classifier_wait_s = 0.0
-    open_breaker_candidates: list[tuple[int, ModelConfig]] = []
-
-    async def try_classifier(
-        candidate: ModelConfig,
-        decision: BreakerDecision,
-        *,
-        is_last: bool = True,
-    ) -> tuple[bool, str | None] | None:
-        """Query one classifier candidate within the remaining 5 s cap and parse its verdict."""
-        nonlocal classifier_wait_s
-        remaining = classifier_deadline - time.monotonic()
-        if remaining <= 0:
-            await breaker.release_probe(candidate.provider, candidate.id, decision=decision)
-            return None
-
-        adapter = adapters[candidate.provider]
-        wait_start = time.perf_counter()
-        try:
-            # Leave time for another provider if this one hangs.
-            async with asyncio.timeout(remaining if is_last else remaining / 2):
-                result = await adapter.complete(classifier_req, candidate)
-        except asyncio.CancelledError:
-            await breaker.release_probe(candidate.provider, candidate.id, decision=decision)
-            raise
-        except TimeoutError:
-            classifier_wait_s += time.perf_counter() - wait_start
-            # Our limit here is much shorter than for chat, so this does not show that the
-            # provider is broken. Counting it could block normal requests.
-            await breaker.release_probe(candidate.provider, candidate.id, decision=decision)
-            return None
-        except ProviderError as exc:
-            classifier_wait_s += time.perf_counter() - wait_start
-            if should_count_error(exc) and active_redis_state.get("ok", True):
-                await breaker.record_failure(
-                    candidate.provider,
-                    candidate.id,
-                    decision=decision,
-                    retry_after_s=exc.retry_after,
-                )
-            else:
-                await breaker.release_probe(candidate.provider, candidate.id, decision=decision)
-            return None
-        else:
-            classifier_wait_s += time.perf_counter() - wait_start
-            out_text, _ = extract_plain_output(result.payload)
-            verdict = parse_classifier_answer(out_text, topics)
-            if verdict is None:
-                # Unclear answer counts as a classifier failure; try the next provider.
-                await breaker.release_probe(candidate.provider, candidate.id, decision=decision)
-                return None
-            if active_redis_state.get("ok", True):
-                await breaker.record_success(candidate.provider, candidate.id, decision=decision)
-            return verdict
-
-    verdict: tuple[bool, str | None] | None = None
-
-    for index, candidate in enumerate(candidates):
-        if classifier_deadline - time.monotonic() <= 0:
-            break
-
-        if chaos_provider is not None and candidate.provider == chaos_provider:
-            if active_redis_state.get("ok", True):
-                await breaker.record_failure(
-                    candidate.provider,
-                    candidate.id,
-                    team_id=team_id,
-                    is_chaos=True,
-                )
-            continue
-
-        if active_redis_state.get("ok", True):
-            decision = await breaker.check(candidate.provider, candidate.id, is_chaos=False)
-            if decision.redis_failed:
-                active_redis_state["ok"] = False
-        else:
-            decision = BreakerDecision(allowed=True, state="bypassed")
-
-        if not decision.allowed:
-            open_breaker_candidates.append((decision.open_until_ms, candidate))
-            continue
-
-        verdict = await try_classifier(
-            candidate, decision, is_last=index == len(candidates) - 1
-        )
-        if verdict is not None:
-            break
-
-    # If all classifier breakers were open, try the single one closest to recovery.
-    if verdict is None and open_breaker_candidates and classifier_deadline - time.monotonic() > 0:
-        open_breaker_candidates.sort(key=lambda item: item[0])
-        _until, recovery_candidate = open_breaker_candidates[0]
-        verdict = await try_classifier(
-            recovery_candidate,
-            BreakerDecision(allowed=True, state="forced_probe"),
-        )
+    verdict, classifier_wait_s = await run_free_tier_classifier(
+        classifier_req,
+        parse_output=lambda out_text: parse_classifier_answer(out_text, topics),
+        team_id=team_id,
+        registry=registry,
+        adapters=adapters,
+        breaker=breaker,
+        redis_state=active_redis_state,
+        chaos_provider=chaos_provider,
+        deadline=classifier_deadline,
+    )
 
     if verdict is None:
         # Never log user text here; only team_id and topic count.
