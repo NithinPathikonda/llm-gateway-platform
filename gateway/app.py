@@ -1,19 +1,37 @@
-"""FastAPI application for the Tomato AI Platform gateway (Milestone 0: /healthz)."""
+"""Public gateway service: the only part of the platform that clients talk to.
+
+Routes:
+    GET  /healthz              Reports whether Postgres and Redis are reachable.
+    GET  /v1/models            Lists the models in shared/models.yaml.
+    POST /v1/chat/completions  OpenAI-compatible chat, plain or streaming.
+    *    /api/{path}           Forwarded to the internal control service.
+
+This file only wires things together. The chat logic lives in gateway/pipeline.py.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI
+import httpx
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
+from gateway.auth import KeyAuthenticator
+from gateway.pipeline import build_provider_adapters, handle_chat_completions
+from gateway.providers.base import ProviderAdapter, create_provider_http_client
+from gateway.proxy import proxy_to_control
 from shared.config import Settings, get_settings
 from shared.db import check_db_health, create_db_pool
+from shared.errors import register_error_handlers
+from shared.models import ModelRegistry, get_model_registry
 from shared.redis import check_redis_health, create_redis_client
+from shared.schemas import ChatCompletionRequest
 
 logger = logging.getLogger(__name__)
 
@@ -22,21 +40,37 @@ def create_app(
     settings: Settings | None = None,
     db_pool: Any = None,
     redis_client: Any = None,
+    http_client: httpx.AsyncClient | None = None,
+    providers: dict[str, ProviderAdapter] | None = None,
+    model_registry: ModelRegistry | None = None,
 ) -> FastAPI:
-    """Create the gateway FastAPI app.
+    """Build the gateway app and connect its dependencies.
 
-    Accepting optional db_pool and redis_client allows unit tests to inject
-    fakes without touching real Postgres or Redis instances.
+    Every argument is optional. In production they are all omitted and real clients
+    are created. Tests pass fakes, so they need no network, Postgres or Redis.
+
+    The app closes only the clients it created itself (the ``owns_*`` flags). A client
+    passed in by a test stays open, because the test is responsible for it.
     """
     cfg = settings or get_settings()
+    registry = model_registry or get_model_registry()
     owns_db = db_pool is None
     owns_redis = redis_client is None
+    owns_http = http_client is None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        """Open shared resources before the first request and close them on shutdown.
+
+        A Postgres or Redis failure here is logged but does not stop startup, so the
+        service can still answer /healthz and report what is wrong.
+        """
         app.state.settings = cfg
+        app.state.registry = registry
+        app.state.authenticator = KeyAuthenticator()
         app.state.db_pool = db_pool
         app.state.redis = redis_client
+        app.state.http_client = http_client or create_provider_http_client()
 
         if owns_db:
             try:
@@ -52,9 +86,17 @@ def create_app(
                 logger.warning("Redis client init failed on startup: %s", type(exc).__name__)
                 app.state.redis = None
 
+        app.state.providers = (
+            providers
+            if providers is not None
+            else build_provider_adapters(cfg, registry, app.state.http_client)
+        )
+
         try:
             yield
         finally:
+            if owns_http and app.state.http_client is not None:
+                await app.state.http_client.aclose()
             if owns_db and app.state.db_pool is not None:
                 await app.state.db_pool.close()
             if owns_redis and app.state.redis is not None:
@@ -65,10 +107,15 @@ def create_app(
         version="0.1.0",
         lifespan=lifespan,
     )
+    register_error_handlers(app)
 
     @app.get("/healthz")
     async def healthz() -> JSONResponse:
-        # Lazily attempt pool creation if Postgres was unreachable at boot (e.g. Neon cold start).
+        """Return 200 if Postgres and Redis both respond, otherwise 503.
+
+        Also retries creating the Postgres pool if that failed at startup, so the
+        service can recover without a restart.
+        """
         if owns_db and app.state.db_pool is None:
             try:
                 app.state.db_pool = await create_db_pool(cfg)
@@ -87,6 +134,58 @@ def create_app(
             "redis": redis_detail,
         }
         return JSONResponse(status_code=200 if all_ok else 503, content=payload)
+
+    @app.get("/v1/models")
+    async def list_models(request: Request) -> JSONResponse:
+        """Return every registered model in OpenAI's list format. Requires a valid API key."""
+        await app.state.authenticator.authenticate(
+            request.headers.get("authorization"),
+            redis_client=app.state.redis,
+            db_pool=app.state.db_pool,
+        )
+        data = [
+            {
+                "id": m.id,
+                "object": "model",
+                "owned_by": m.provider,
+            }
+            for m in app.state.registry.models
+        ]
+        return JSONResponse(status_code=200, content={"object": "list", "data": data})
+
+    @app.post("/v1/chat/completions")
+    async def chat_completions(
+        request: Request,
+        body: ChatCompletionRequest,
+    ) -> Response:
+        """Authenticate the caller, then hand the request to the chat pipeline."""
+        # Start timing before auth so X-Tomato-Overhead-Ms captures gateway work only.
+        request_start = time.perf_counter()
+        await app.state.authenticator.authenticate(
+            request.headers.get("authorization"),
+            redis_client=app.state.redis,
+            db_pool=app.state.db_pool,
+        )
+        return await handle_chat_completions(
+            raw_request=request,
+            body=body,
+            registry=app.state.registry,
+            adapters=app.state.providers,
+            request_start=request_start,
+        )
+
+    @app.api_route(
+        "/api/{path:path}",
+        methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+    )
+    async def api_proxy(request: Request, path: str) -> Response:
+        """Forward any /api/* request to the control service, which has no public URL."""
+        return await proxy_to_control(
+            request,
+            path,
+            control_url=cfg.control_url,
+            http_client=app.state.http_client,
+        )
 
     return app
 
