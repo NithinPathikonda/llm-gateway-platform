@@ -24,6 +24,8 @@ build/
 # Local tooling notes
 .agents/
 .claude/
+.mcp.json
+openwiki/
 AGENTS.md
 CLAUDE.md
 GEMINI.md
