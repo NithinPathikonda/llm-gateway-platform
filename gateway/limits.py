@@ -1,4 +1,9 @@
-"""Per-API-key sliding-window rate limiter with Redis Lua + bounded in-memory backup."""
+"""Per-API-key sliding-window rate limiter with Redis Lua and a bounded in-memory backup.
+
+Called by ``gateway/pipeline.py`` as the first check after API-key authentication.
+Enforces requests per minute (RPM) over a 60-second window and raises HTTP 429
+``rate_limit_exceeded`` with a ``Retry-After`` header when the limit is reached.
+"""
 
 from __future__ import annotations
 
@@ -39,6 +44,7 @@ class RateLimiter:
         clock_ms: Callable[[], int] | None = None,
         max_backup_keys: int = MAX_BACKUP_KEYS,
     ) -> None:
+        """Register the sliding-window Lua script and initialize the bounded backup map."""
         self._redis = redis_client
         self._clock_ms = clock_ms
         self._max_backup_keys = max_backup_keys
@@ -48,11 +54,13 @@ class RateLimiter:
         self._local_windows: OrderedDict[int, deque[int]] = OrderedDict()
 
     def _now_ms(self) -> int:
+        """Return current epoch milliseconds using the test clock override when set."""
         if self._clock_ms is not None:
             return int(self._clock_ms())
         return int(time.time() * 1000)
 
     def _now_arg(self) -> str:
+        """Return the test clock override in epoch ms, or empty string to use Redis TIME."""
         return str(int(self._clock_ms())) if self._clock_ms is not None else ""
 
     def _check_local(self, key_id: int, rpm: int) -> tuple[bool, int, int]:

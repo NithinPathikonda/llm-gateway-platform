@@ -1,4 +1,8 @@
-"""A fake provider for tests. It needs no network and always behaves the same way."""
+"""In-memory fake provider adapter used by automated tests.
+
+Implements ``ProviderAdapter`` with preset replies, tool calls, stream chunks, or errors,
+recording every call in ``self.calls`` so tests never touch the network or spend quota.
+"""
 
 from __future__ import annotations
 

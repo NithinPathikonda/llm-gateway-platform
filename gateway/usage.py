@@ -1,4 +1,10 @@
-"""Token estimation, exact Decimal micro-rupee cost calculation, and reservation bounds."""
+"""Token estimation, exact Decimal micro-rupee pricing, and budget reservation bounds.
+
+Used by ``gateway/pipeline.py``, ``gateway/budget.py``, and ``gateway/guardrails/schema.py``
+to price reservations before calling a provider and to settle actual spend afterward.
+Money is always computed in integer micro-rupees (1 INR = 1,000,000) using ``Decimal``
+and rounded up once at the end to avoid floating-point drift.
+"""
 
 from __future__ import annotations
 
@@ -57,6 +63,7 @@ def estimate_text_tokens(text: str) -> int:
 
 
 def _collect_strings(obj: Any, out: list[str]) -> None:
+    """Append every nested string value inside ``obj`` to ``out`` for token estimation."""
     if isinstance(obj, str):
         out.append(obj)
     elif isinstance(obj, dict):

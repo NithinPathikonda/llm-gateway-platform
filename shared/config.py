@@ -1,4 +1,9 @@
-"""Application settings, read from environment variables and the .env file."""
+"""Application settings read from environment variables and the local ``.env`` file.
+
+Used at startup by both ``gateway/app.py`` and ``control/app.py`` via ``get_settings()``.
+Secrets use ``SecretStr`` so accidental prints or logs show ``**********``, and
+``free_tier_only=True`` drops paid provider keys at load time so they cannot be called.
+"""
 
 from functools import lru_cache
 

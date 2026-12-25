@@ -1,4 +1,5 @@
 -- Release a half-open probe lock only if this caller still owns the token.
+-- Used by gateway/breaker.py when a probe is cancelled or skipped before calling upstream.
 -- KEYS[1]: probe lock key
 -- ARGV[1]: probe_token
 -- Returns: 1 if released, 0 otherwise

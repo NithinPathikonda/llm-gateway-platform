@@ -1,4 +1,6 @@
 -- Atomic circuit-breaker outcome recording (30 s sliding window, open/close/re-open).
+-- Used by gateway/breaker.py after provider outcomes. Runs in Lua so failure-rate
+-- calculation and state transitions cannot race across concurrent gateway requests.
 -- KEYS[1]: state hash key   ({prefix}:{provider}:{model}:state)
 -- KEYS[2]: events zset key  ({prefix}:{provider}:{model}:events)
 -- KEYS[3]: probe lock key   ({prefix}:{provider}:{model}:probe)

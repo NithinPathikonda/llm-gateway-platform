@@ -91,6 +91,12 @@ class Reservation:
 
 @dataclass
 class _LocalLedger:
+    """In-memory fallback ledger for one ``(team_id, yyyymm)`` period when Redis is down.
+
+    ``settled_inr`` is in integer micro-rupees; ``reservations`` maps ``reservation_id``
+    to ``(expiry_ms, reserve_inr, reserve_tok)``.
+    """
+
     settled_inr: int = 0
     settled_tok: int = 0
     # reservation_id -> (expiry_ms, reserve_inr, reserve_tok)
@@ -98,7 +104,11 @@ class _LocalLedger:
 
 
 class BudgetManager:
-    """Manages atomic budget reservations, settlements, trace rebuilds, and daily caps."""
+    """Manages atomic budget reservations, settlements, trace rebuilds, and daily caps.
+
+    Created once per gateway process in ``gateway/app.py`` and used by ``gateway/pipeline.py``
+    before every provider call and in ``finally`` to settle actual usage.
+    """
 
     def __init__(
         self,
@@ -109,6 +119,7 @@ class BudgetManager:
         platform_daily_cap_inr: int = 60,
         max_backup_ledgers: int = MAX_BACKUP_LEDGERS,
     ) -> None:
+        """Register Lua budget scripts and configure the daily paid-provider cap (in INR)."""
         self._redis = redis_client
         self._db_pool = db_pool
         self._clock_ms = clock_ms
@@ -130,24 +141,29 @@ class BudgetManager:
         self._db_pool = db_pool
 
     def _now_ms(self) -> int:
+        """Return current epoch milliseconds using the test clock override when set."""
         if self._clock_ms is not None:
             return int(self._clock_ms())
         return int(time.time() * 1000)
 
     def _now_arg(self) -> str:
+        """Return the test clock override in epoch ms, or empty string to use Redis TIME."""
         return str(int(self._clock_ms())) if self._clock_ms is not None else ""
 
     @staticmethod
     def _team_keys(team_id: int, yyyymm: str) -> tuple[str, str, str]:
+        """Return Redis ``(inr_key, tok_key, reservations_key)`` for a team's IST month."""
         base = f"bud:{team_id}:{yyyymm}"
         return f"{base}:inr", f"{base}:tok", f"{base}:res"
 
     @staticmethod
     def _platform_keys(yyyymmdd: str) -> tuple[str, str, str]:
+        """Return Redis ``(inr_key, tok_key, reservations_key)`` for the IST daily paid cap."""
         base = f"bud:platform:{yyyymmdd}"
         return f"{base}:inr", f"{base}:tok", f"{base}:res"
 
     def _get_or_create_ledger(self, team_id: int, yyyymm: str) -> _LocalLedger:
+        """Return the bounded LRU backup ledger for ``(team_id, yyyymm)``, evicting oldest if full."""
         key = (team_id, yyyymm)
         ledger = self._local_ledgers.get(key)
         if ledger is None:
@@ -160,6 +176,7 @@ class BudgetManager:
         return ledger
 
     def _sync_local_settled(self, team_id: int, yyyymm: str, settled_inr: int, settled_tok: int) -> None:
+        """Mirror Redis settled spend into the local backup ledger so failover starts warm."""
         ledger = self._get_or_create_ledger(team_id, yyyymm)
         ledger.settled_inr = settled_inr
         ledger.settled_tok = settled_tok
@@ -176,6 +193,7 @@ class BudgetManager:
         budget_micro_inr: int,
         token_budget: int | None,
     ) -> Reservation:
+        """Reserve budget against the in-memory backup ledger or raise 429 budget_exceeded."""
         now_ms = self._now_ms()
         ledger = self._get_or_create_ledger(team_id, yyyymm)
 

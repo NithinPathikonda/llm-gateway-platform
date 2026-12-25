@@ -1,4 +1,6 @@
 -- Atomic 60-second sliding-window rate limiter per API key.
+-- Used by gateway/limits.py right after authentication. Runs in Lua using Redis TIME so
+-- pruning old entries, checking the RPM limit, and recording the request are atomic.
 -- KEYS[1]: rl:{key_id}
 -- ARGV[1]: optional now_ms override (empty string -> Redis server TIME)
 -- ARGV[2]: rpm limit (integer >= 1)

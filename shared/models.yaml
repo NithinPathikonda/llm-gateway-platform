@@ -38,7 +38,8 @@ models:
     output_usd_per_1m: 0.36
     quality_rank: 1
     default_ttft_ms: 250
-    extra_params: {}
+    extra_params:
+      reasoning_effort: "low" # hidden reasoning counts against max_tokens
 
   - id: "openai/gpt-oss-120b"
     provider: "groq"
@@ -46,7 +47,8 @@ models:
     output_usd_per_1m: 0.71
     quality_rank: 3
     default_ttft_ms: 350
-    extra_params: {}
+    extra_params:
+      reasoning_effort: "low" # hidden reasoning counts against max_tokens
 
   - id: "claude-haiku-5-5"
     provider: "anthropic"

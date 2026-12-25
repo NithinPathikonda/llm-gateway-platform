@@ -75,6 +75,7 @@ class ProviderError(Exception):
         status: int | None = None,
         retry_after: float | None = None,
         message: str = "Upstream provider error",
+        failed_generation: str | None = None,
     ) -> None:
         """Record what failed. ``retry_after`` is the provider's suggested wait in seconds."""
         super().__init__(message)
@@ -83,6 +84,7 @@ class ProviderError(Exception):
         self.status = status
         self.retry_after = retry_after
         self.message = message
+        self.failed_generation = failed_generation
 
 
 @dataclass

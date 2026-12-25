@@ -26,6 +26,7 @@ from fastapi.responses import JSONResponse
 from gateway.auth import KeyAuthenticator
 from gateway.breaker import CircuitBreaker
 from gateway.budget import BudgetManager
+from gateway.guardrails.pii import install_pii_logging_filter
 from gateway.limits import RateLimiter
 from gateway.pipeline import build_provider_adapters, handle_chat_completions
 from gateway.providers.base import ProviderAdapter, create_provider_http_client
@@ -38,6 +39,7 @@ from shared.redis import check_redis_health, create_redis_client
 from shared.schemas import ChatCompletionRequest
 
 logger = logging.getLogger(__name__)
+install_pii_logging_filter()
 
 
 def create_app(
@@ -62,6 +64,7 @@ def create_app(
     passed in by a test stays open, because the test is responsible for it.
     """
     cfg = settings or get_settings()
+    install_pii_logging_filter()
     registry = model_registry or get_model_registry()
     owns_db = db_pool is None
     owns_redis = redis_client is None

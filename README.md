@@ -2,7 +2,7 @@
 
 One API for calling many LLM providers. Apps send OpenAI-style requests to this gateway, and it authenticates them, chooses a model, calls Gemini, Groq, Anthropic or OpenRouter, and returns the answer in OpenAI's format.
 
-> **Status: in progress.** The gateway API is built and unit tested, but not yet confirmed against live providers or deployed. Fallback, budgets, guardrails, caching, tracing, evals and the refund agent are planned. [CHECKLIST.md](CHECKLIST.md) has the exact status.
+> **Status: in progress.** The gateway API, routing/fallback, rate limits/budgets, and guardrails (PII redaction, blocked topics, JSON schema repair) are built and unit tested, but not yet confirmed against live providers or deployed. Semantic caching, tracing, evals and the refund agent are planned. [CHECKLIST.md](CHECKLIST.md) has the exact status.
 
 ## What works today
 
@@ -12,6 +12,7 @@ One API for calling many LLM providers. Apps send OpenAI-style requests to this 
 - Adapters for OpenAI-compatible providers (Gemini, Groq, OpenRouter) and Anthropic's native API
 - Routing (`cheapest`, `fastest`, `best`), retries with jitter, fallback, atomic Lua circuit breaker, and `X-Tomato-Chaos`
 - Per-key RPM sliding-window rate limits, atomic IST monthly rupee/token budgets with reserve/settle, exact `Decimal` micro-rupee accounting, daily cap on paid providers (`PLATFORM_DAILY_CAP_INR`), and in-memory backup limits when Redis is unavailable
+- Guardrails: linear-time PII redaction (`[EMAIL]`, `[PAN]`, `[AADHAAR]`, `[PHONE]`, including Devanagari/full-width digits) across messages, tool arguments/descriptions, `response_format` text, and process-wide logs; blocked-topic enforcement (English/Hindi whole-word match + free-tier LLM classifier with 1-hour Redis verdict cache); JSON schema validation (`json_schema` / `json_object`) with code-fence stripping, upfront `$ref` safety, Groq `json_validate_failed` handling, buffered streaming replay, and one budgeted repair retry
 - One consistent JSON error format
 - Test hooks that create a team and an API key
 
@@ -31,25 +32,30 @@ flowchart LR
 
 For a chat request:
 
-1. `gateway/app.py` receives it.
-2. `gateway/auth.py` checks the API key.
-3. `gateway/pipeline.py` chooses a model. An unknown name, or `auto`, uses the cheapest one available.
-4. An adapter in `gateway/providers/` calls the provider and converts the answer to OpenAI's format.
-5. `gateway/pipeline.py` returns JSON, or streams the answer as it arrives.
+1. [gateway/app.py](gateway/app.py) receives the request and [gateway/auth.py](gateway/auth.py) authenticates the Bearer API key.
+2. [gateway/limits.py](gateway/limits.py) enforces per-key RPM rate limits.
+3. [gateway/guardrails/schema.py](gateway/guardrails/schema.py) validates any client JSON schema upfront.
+4. [gateway/guardrails/pii.py](gateway/guardrails/pii.py) redacts PII from the request; everything after this uses only the redacted copy.
+5. [gateway/guardrails/topics.py](gateway/guardrails/topics.py) checks blocked topics (English/Hindi keywords, then free-tier classifier with a 1-hour Redis cache).
+6. [gateway/router.py](gateway/router.py) orders candidate models and [gateway/budget.py](gateway/budget.py) reserves team budget before calling upstream.
+7. [gateway/pipeline.py](gateway/pipeline.py) calls adapters in [gateway/providers/](gateway/providers/) with retries, [gateway/breaker.py](gateway/breaker.py) circuit breakers, chaos handling, and fallback within one 90-second deadline.
+8. If a JSON schema was requested, [gateway/guardrails/schema.py](gateway/guardrails/schema.py) validates the answer and makes at most one budgeted repair call before returning JSON or replaying SSE.
+9. [gateway/budget.py](gateway/budget.py) settles exact spend in `finally`.
 
 ## Where things are
 
 | Path | What it does |
 |---|---|
-| `gateway/` | Public service: authentication, chat requests, forwarding to control |
-| `gateway/providers/` | One adapter per provider API style, plus a fake one for tests |
-| `control/` | Internal service; currently the test hooks |
-| `shared/` | Settings, database clients, error format and the model list |
-| `migrations/` | Database tables as numbered SQL files, and the script that applies them |
-| `scripts/` | Checks that call real providers |
-| `tests/unit/` | Tests that need no network or database |
+| [gateway/](gateway/) | Public service: auth, rate limits, budgets, routing, circuit breakers, chat pipeline, `/api/*` proxy |
+| [gateway/guardrails/](gateway/guardrails/) | PII redaction, blocked-topic classification, and JSON schema validation/repair |
+| [gateway/providers/](gateway/providers/) | One adapter per provider API style, plus an in-memory mock for tests |
+| [control/](control/) | Internal service; currently serves the evaluation hooks |
+| [shared/](shared/) | Settings, Postgres/Redis clients, error format, PII text/log filter, Lua scripts, and `models.yaml` |
+| [migrations/](migrations/) | Numbered plain SQL files and their runner |
+| [scripts/](scripts/) | Manual checks that call real providers |
+| [tests/unit/](tests/unit/) | Automated tests using fakes only (no network, Postgres, or Redis needed) |
 
-**New here?** Read `gateway/app.py`, `gateway/pipeline.py`, `gateway/providers/base.py`, then `gateway/providers/openai_compat.py`.
+**New here?** Read [gateway/app.py](gateway/app.py), [gateway/pipeline.py](gateway/pipeline.py), [gateway/providers/base.py](gateway/providers/base.py), then [gateway/guardrails/pii.py](gateway/guardrails/pii.py).
 
 ## Run it locally
 

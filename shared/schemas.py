@@ -1,4 +1,9 @@
-"""Request body definitions and the shared error format."""
+"""Request body schemas and the shared ``APIError`` / JSON error payload helpers.
+
+Used by ``gateway/`` and ``control/`` so every endpoint validates OpenAI-style bodies
+and returns the exact same ``{"error": {"message", "type", "param", "code"}}`` shape.
+Unknown request fields are allowed on chat requests so newer OpenAI clients keep working.
+"""
 
 from __future__ import annotations
 
