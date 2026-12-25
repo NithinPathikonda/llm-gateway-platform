@@ -6,7 +6,7 @@ One API for using many AI models safely. Apps send OpenAI-style requests to this
 
 > **Live:** <https://gateway-production-35172179.up.railway.app>
 >
-> [Refund agent](https://gateway-production-35172179.up.railway.app/agent) · [Dashboard](https://gateway-production-35172179.up.railway.app/admin) (needs a login) · [Health](https://gateway-production-35172179.up.railway.app/healthz)
+> [Refund agent](https://gateway-production-35172179.up.railway.app/agent) · [Dashboard](https://gateway-production-35172179.up.railway.app/admin) ([test login](#logins)) · [Health](https://gateway-production-35172179.up.railway.app/healthz)
 >
 > **Status:** all main features are built, checked in local Docker with real models, and deployed. [CHECKLIST.md](CHECKLIST.md) shows what has also been checked on the live site.
 
@@ -154,12 +154,14 @@ Every error has the same shape: `{"error": {"message", "type", "param", "code"}}
 
 ## Logins
 
+**Test login for the [live dashboard](https://gateway-production-35172179.up.railway.app/admin):** choose `judge` and enter the password `tomato-judge-2026`. It is public on purpose and has limited rights.
+
 `/admin` has two logins, set with `ADMIN_PASSWORD` and `JUDGE_PASSWORD`. A blank password turns that login off.
 
 - **admin** can change everything.
 - **judge** can see everything, run evals and promote prompts. It can edit only the teams it created, up to ₹50 and 60 requests a minute.
 
-Passwords are never stored in this repo.
+No other password is stored in this repo.
 
 ## Code map
 

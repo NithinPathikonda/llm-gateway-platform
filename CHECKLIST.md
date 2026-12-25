@@ -46,7 +46,7 @@ Compose stack (`postgres`, `redis`, `migrate`, `control`, `gateway`, `worker`) i
 |---|:-:|:-:|
 | Per-team API keys, stored only as hashes | ✅ | ⬜ |
 | Plain and streaming chat completions | ✅ | ✅ |
-| Tool calls, plain and streaming | ✅ | 🟡 |
+| Tool calls, plain and streaming | ✅ | ✅ |
 | Gemini, Groq and Anthropic adapters | ✅ | 🟡 |
 | `POST /api/eval/team` and `GET /api/eval/providers` | ✅ | ✅ |
 | Unknown model names accepted | ✅ | ✅ |
@@ -84,7 +84,7 @@ Unknown models currently use the cheapest configured model. Team policy arrives 
 
 | Item | Built | Live |
 |---|:-:|:-:|
-| Phone, email, Aadhaar and PAN redacted before the provider | ✅ | 🟡 |
+| Phone, email, Aadhaar and PAN redacted before the provider | ✅ | ✅ |
 | Redaction covers system text, tool arguments and tool results | ✅ | ⬜ |
 | No PII in logs, traces or cache | ✅ | ⬜ |
 | Blocked topics refused, including paraphrases | ✅ | ✅ |
