@@ -1,9 +1,11 @@
-"""Milestone 0 smoke check: make one minimal real API call to each configured provider.
+"""Checks that each configured provider works by making one small real API call.
 
-Reads keys from .env via shared.config.Settings. Never prints or logs API keys or headers.
+Uses real quota. API keys are never printed.
 
 Usage:
     uv run python scripts/check_providers.py
+
+Exit codes: 0 all passed, 1 at least one failed, 2 no keys configured.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from shared.config import Settings, get_settings
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 ANTHROPIC_BASE_URL = "https://api.anthropic.com"
 ANTHROPIC_VERSION = "2026-10-21"
 MAX_ERROR_MSG_LEN = 200
@@ -33,6 +36,8 @@ MAX_ERROR_MSG_LEN = 200
 
 @dataclass
 class CheckResult:
+    """The outcome of one provider check. ``status`` is OK, FAIL or SKIPPED."""
+
     name: str
     status: str  # "OK", "FAIL", or "SKIPPED"
     detail: str
@@ -158,6 +163,32 @@ async def check_groq_chat(client: httpx.AsyncClient, api_key: str) -> CheckResul
     return CheckResult("groq (chat)", "FAIL", detail, elapsed_ms)
 
 
+async def check_openrouter_chat(client: httpx.AsyncClient, api_key: str) -> CheckResult:
+    """Verify one chat completion call using OpenRouter's free model router."""
+    start = time.perf_counter()
+    resp = await client.post(
+        f"{OPENROUTER_BASE_URL}/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json={
+            "model": "openrouter/free",
+            "messages": [{"role": "user", "content": "Reply with OK"}],
+            # The chosen model may spend tokens on reasoning before it writes any text.
+            "max_tokens": 512,
+        },
+    )
+    elapsed_ms = int((time.perf_counter() - start) * 1000)
+    if resp.status_code == 200:
+        data = resp.json()
+        if not isinstance(data, dict) or not data.get("choices"):
+            return CheckResult("openrouter (chat)", "FAIL", "error: ValueError", elapsed_ms)
+        # Shows which free model OpenRouter actually chose.
+        model = data.get("model", "openrouter/free")
+        return CheckResult("openrouter (chat)", "OK", f"HTTP 200, model={model}", elapsed_ms)
+    msg = _extract_error_message(resp, (api_key,))
+    detail = f"HTTP {resp.status_code}: {msg}" if msg else f"HTTP {resp.status_code}"
+    return CheckResult("openrouter (chat)", "FAIL", detail, elapsed_ms)
+
+
 async def check_anthropic_chat(client: httpx.AsyncClient, api_key: str) -> CheckResult:
     """Verify one Messages API call on Anthropic using the 2026-10-21 version header."""
     start = time.perf_counter()
@@ -226,6 +257,18 @@ async def run_checks(
         else:
             results.append(CheckResult("anthropic", "SKIPPED", "set ANTHROPIC_API_KEY in .env"))
 
+        if settings.openrouter_api_key:
+            key = settings.openrouter_api_key.get_secret_value()
+            results.append(
+                await _run_safely(
+                    "openrouter (chat)", lambda: check_openrouter_chat(client, key)
+                )
+            )
+        else:
+            results.append(
+                CheckResult("openrouter", "SKIPPED", "set OPENROUTER_API_KEY in .env")
+            )
+
     return results
 
 
@@ -239,6 +282,7 @@ def format_results(results: list[CheckResult]) -> str:
 
 
 def main() -> int:
+    """Run the checks, print the results and return the exit code."""
     settings = get_settings()
     results = asyncio.run(run_checks(settings))
     print(format_results(results))
@@ -249,7 +293,7 @@ def main() -> int:
         return 1
     if not any_ok:
         print(
-            "No provider keys configured yet. Fill GEMINI_API_KEY, GROQ_API_KEY, and/or ANTHROPIC_API_KEY in .env."
+            "No provider keys configured yet. Fill at least one *_API_KEY in .env."
         )
         return 2
     return 0

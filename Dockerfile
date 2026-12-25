@@ -13,6 +13,7 @@ RUN uv sync --no-dev --frozen
 COPY shared ./shared
 COPY migrations ./migrations
 COPY gateway ./gateway
+COPY control ./control
 COPY scripts ./scripts
 
 ENV HOST=0.0.0.0

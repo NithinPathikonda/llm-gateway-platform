@@ -1,4 +1,4 @@
-"""Async Redis client creation and health check."""
+"""Redis client and health check."""
 
 from __future__ import annotations
 
@@ -10,7 +10,11 @@ from shared.config import Settings
 
 
 def create_redis_client(settings: Settings) -> Redis:
-    """Create an asyncio Redis client with short connect/socket timeouts."""
+    """Create a Redis client that returns text and gives up after 3 seconds.
+
+    The short timeouts stop a slow Redis from holding up requests. No connection is
+    made until the first command.
+    """
     return Redis.from_url(
         settings.redis_url.get_secret_value(),
         decode_responses=True,
@@ -20,7 +24,11 @@ def create_redis_client(settings: Settings) -> Redis:
 
 
 async def check_redis_health(client: Redis | None, timeout_s: float = 2.0) -> tuple[bool, str]:
-    """Ping Redis and return (ok, safe_detail)."""
+    """Ping Redis and return (is healthy, short description).
+
+    Never raises. Failures are described only by their error type, because the full
+    message could contain the Redis URL and its password.
+    """
     if client is None:
         return False, "client not initialized"
     try:
