@@ -7,7 +7,9 @@ import json
 import httpx
 import pytest
 
+from gateway.auth import RouteConfig
 from gateway.pipeline import build_provider_adapters, select_model_and_adapter
+from gateway.router import build_candidate_order
 from scripts.check_providers import format_results, run_checks
 from shared.config import Settings
 from shared.models import get_model_registry
@@ -26,7 +28,7 @@ def _settings(**keys: str) -> Settings:
 
 
 @pytest.mark.asyncio
-async def test_auto_uses_openrouter_only_when_its_key_is_set() -> None:
+async def test_openrouter_is_the_last_resort_and_only_when_its_key_is_set() -> None:
     registry = get_model_registry()
     async with httpx.AsyncClient() as client:
         without = _settings(gemini_api_key="g")
@@ -39,7 +41,13 @@ async def test_auto_uses_openrouter_only_when_its_key_is_set() -> None:
         with_key = _settings(gemini_api_key="g", openrouter_api_key=FAKE_KEY)
         adapters = build_provider_adapters(with_key, registry, client)
         model, _ = select_model_and_adapter("auto", registry, adapters)
-        assert model.id == "openrouter/free"
+        assert model.id == "gemini-3.5-flash-lite"
+        for policy in ("cheapest", "fastest", "best"):
+            route = RouteConfig(id=1, name="default", policy=policy, allowed_models=None)
+            order = [m.id for m in build_candidate_order(route, None, registry)]
+            assert order[-1] == "openrouter/free", policy
+        named = registry.get_model("openrouter/free")
+        assert build_candidate_order(route, named, registry)[0] is named
         # A model requested by name still goes to its own provider.
         model, _ = select_model_and_adapter("gemini-3.5-flash-lite", registry, adapters)
         assert model.provider == "gemini"

@@ -108,6 +108,8 @@ def build_candidate_order(
     - ``allowed_models`` limits both primary selection and fallback.
     - ``best_only`` models are used only by policy ``best`` or when requested by name.
     - Fallback order prefers a different provider next.
+    - Models with ``quality_rank`` 0 come last under every policy, because their speed and
+      quality change from one request to the next. Naming one still puts it first.
     """
     ttft_map = ttft_ms_by_key or {}
     allowed_set = set(route.allowed_models) if route.allowed_models is not None else None
@@ -134,9 +136,11 @@ def build_candidate_order(
     else:  # "cheapest" (default)
         pool.sort(key=lambda m: (m.cheapest_score, m.default_ttft_ms))
 
+    last_resort = [m for m in pool if m.quality_rank == 0]
+    ranked = [m for m in pool if m.quality_rank != 0]
     if requested_model is not None:
-        return interleave_by_provider([requested_model, *pool])
-    return interleave_by_provider(pool)
+        ranked.insert(0, requested_model)
+    return [*interleave_by_provider(ranked), *last_resort]
 
 
 async def fetch_ttft_map(
