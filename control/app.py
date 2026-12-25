@@ -4,6 +4,7 @@ Serves:
     GET  /healthz                  Postgres connectivity check.
     *    /api/eval/*               Automated evaluation hooks (when EVAL_HOOKS_ENABLED=true).
     *    /admin, /admin/*          Login, dashboard, traces, teams, prompts, and evals.
+    *    /mcp                      Read-only Streamable HTTP MCP analytics endpoint.
 """
 
 from __future__ import annotations
@@ -16,11 +17,13 @@ from typing import Any
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
+from starlette.routing import Route
 
 from control.auth import LoginRateLimiter
 from control.dashboard import _build_jinja_env, router as dashboard_router
 from control.eval_hooks import router as eval_hooks_router
 from control.eval_pages import router as eval_pages_router
+from control.mcp_server import ControlMCPRuntime
 from control.pages import register_page_errors
 from control.prompt_pages import router as prompt_pages_router
 from control.team_pages import router as team_pages_router
@@ -75,7 +78,8 @@ def create_control_app(
         )
 
         try:
-            yield
+            async with mcp_runtime.run():
+                yield
         finally:
             if owns_db and app.state.db_pool is not None:
                 await app.state.db_pool.close()
@@ -87,9 +91,19 @@ def create_control_app(
         version="0.1.0",
         lifespan=lifespan,
     )
+    mcp_runtime = ControlMCPRuntime(
+        settings=cfg,
+        get_db_pool=lambda: app.state.db_pool,
+        get_redis=lambda: app.state.redis,
+        clock_fn=clock_fn,
+    )
+    app.state.mcp_runtime = mcp_runtime
     register_error_handlers(app)
     app.include_router(eval_hooks_router)
     app.include_router(dashboard_router)
+    app.router.routes.append(
+        Route("/mcp", endpoint=mcp_runtime, methods=["GET", "POST", "DELETE"])
+    )
     register_page_errors(app)
     for page_router in (team_pages_router, prompt_pages_router, eval_pages_router):
         app.include_router(page_router)

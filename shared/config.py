@@ -59,6 +59,7 @@ class Settings(BaseSettings):
     admin_password: SecretStr | None = None
     judge_password: SecretStr | None = None
     session_secret: SecretStr | None = None
+    mcp_admin_token: SecretStr | None = None
 
     def configured_providers(self) -> list[str]:
         """Return the names of the providers that have an API key."""
@@ -100,6 +101,7 @@ class Settings(BaseSettings):
         "admin_password",
         "judge_password",
         "session_secret",
+        "mcp_admin_token",
         "agent_api_key",
         mode="before",
     )
