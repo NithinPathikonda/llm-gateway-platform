@@ -34,6 +34,9 @@ IST = ZoneInfo("Asia/Kolkata")
 RESERVATION_TTL_MS = 5 * 60 * 1000  # 5 minutes
 REDIS_OP_TIMEOUT_S = 0.25
 DB_REBUILD_TIMEOUT_S = 2.0
+SETTLE_ATTEMPTS = 3
+SETTLE_TIMEOUT_S = 2.0
+SETTLE_RETRY_DELAY_S = 0.5
 MAX_BACKUP_LEDGERS = 2048
 MAX_RESERVATIONS_PER_LEDGER = 4096
 
@@ -385,8 +388,8 @@ class BudgetManager:
     ) -> None:
         """Settle a reservation exactly once (removes reservation and adds real spend).
 
-        If the reservation was created in Redis, attempts to settle in Redis once even if
-        another Redis call failed later during the request.
+        If the reservation was created in Redis, it is settled there even if another Redis
+        call failed later during the request, with retries for a short outage.
         """
         if reservation is None or reservation.settled:
             return
@@ -400,26 +403,38 @@ class BudgetManager:
                 keys = list(self._team_keys(reservation.team_id, reservation.period_key))
             else:
                 keys = list(self._platform_keys(reservation.period_key))
-            try:
-                async with asyncio.timeout(REDIS_OP_TIMEOUT_S):
-                    res = await self._settle_script(
-                        keys=keys,
-                        args=[
-                            reservation.reservation_id,
-                            str(actual_inr),
-                            str(actual_tok),
-                            str(reservation.key_ttl_s),
-                        ],
+            args = [
+                reservation.reservation_id,
+                str(actual_inr),
+                str(actual_tok),
+                str(reservation.key_ttl_s),
+            ]
+            # This runs in the background, so it can wait longer than a request would.
+            # Retrying is safe: the script charges only while the reservation exists.
+            for attempt in range(SETTLE_ATTEMPTS):
+                try:
+                    async with asyncio.timeout(SETTLE_TIMEOUT_S):
+                        res = await self._settle_script(keys=keys, args=args)
+                    break
+                except Exception as exc:  # noqa: BLE001 - the reservation expires by itself
+                    logger.warning(
+                        "Budget settle attempt %d of %d failed (Redis %s)",
+                        attempt + 1,
+                        SETTLE_ATTEMPTS,
+                        type(exc).__name__,
                     )
-                if reservation.scope == "team" and reservation.team_id is not None:
-                    self._sync_local_settled(
-                        reservation.team_id,
-                        reservation.period_key,
-                        int(res[1]),
-                        int(res[2]),
-                    )
-            except Exception as exc:  # noqa: BLE001 - best effort; 5 min TTL will reclaim reservation
-                logger.warning("Budget settle Redis failed (%s)", type(exc).__name__)
+                    if attempt + 1 < SETTLE_ATTEMPTS:
+                        await asyncio.sleep(SETTLE_RETRY_DELAY_S * (attempt + 1))
+            else:
+                return
+
+            if reservation.scope == "team" and reservation.team_id is not None:
+                self._sync_local_settled(
+                    reservation.team_id,
+                    reservation.period_key,
+                    int(res[1]),
+                    int(res[2]),
+                )
             return
 
         # Local backup ledger settlement
