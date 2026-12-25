@@ -45,15 +45,71 @@ ALLOWED_UPSTREAM_PARAMS = (
 )
 
 
-def _normalize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Rename the newer ``developer`` role to ``system``, which all these providers accept."""
+# Gemini 3 rejects an earlier tool call that comes back without its thought signature.
+# Standard clients drop the signature, and calls made by another provider never had one,
+# so we send the placeholder Gemini accepts instead.
+GEMINI_PLACEHOLDER_SIGNATURE = "skip_thought_signature_validator"
+
+
+def _normalize_tool_call(tool_call: dict[str, Any], provider_name: str) -> dict[str, Any]:
+    """Make an earlier tool call acceptable to this provider.
+
+    Gemini needs a thought signature in ``extra_content``. Other providers may reject
+    that non-standard field, so it is removed for them.
+    """
+    cleaned = {key: value for key, value in tool_call.items() if key != "extra_content"}
+    if provider_name != "gemini":
+        return cleaned
+    extra = tool_call.get("extra_content")
+    google = extra.get("google") if isinstance(extra, dict) else None
+    signature = google.get("thought_signature") if isinstance(google, dict) else None
+    cleaned["extra_content"] = {
+        "google": {"thought_signature": signature or GEMINI_PLACEHOLDER_SIGNATURE}
+    }
+    return cleaned
+
+
+def _normalize_messages(
+    messages: list[dict[str, Any]], provider_name: str
+) -> list[dict[str, Any]]:
+    """Adapt messages to what this provider accepts, without changing the caller's copy.
+
+    Renames the newer ``developer`` role to ``system`` and handles Gemini's
+    ``extra_content`` field, so a conversation can move between providers.
+    """
     normalized: list[dict[str, Any]] = []
     for msg in messages:
-        if msg.get("role") == "developer":
-            normalized.append({**msg, "role": "system"})
-        else:
-            normalized.append(msg)
+        new_msg = dict(msg)
+        if new_msg.get("role") == "developer":
+            new_msg["role"] = "system"
+        if provider_name != "gemini":
+            new_msg.pop("extra_content", None)
+        if new_msg.get("tool_calls"):
+            new_msg["tool_calls"] = [
+                _normalize_tool_call(call, provider_name) for call in new_msg["tool_calls"]
+            ]
+        normalized.append(new_msg)
     return normalized
+
+
+def _fix_streamed_tool_calls(choice: dict[str, Any], index_by_id: dict[str, int]) -> None:
+    """Fill in what Gemini leaves out of streamed tool calls, editing ``choice`` in place.
+
+    OpenAI clients use ``index`` to join the pieces of each call, and expect the finish
+    reason ``tool_calls``. Gemini omits the index and says ``stop``. ``index_by_id``
+    remembers the calls already seen in this stream.
+    """
+    delta = choice.get("delta")
+    calls = delta.get("tool_calls") if isinstance(delta, dict) else None
+    for call in calls or []:
+        if call.get("index") is None:
+            # Without an id, treat the piece as a new call: Gemini sends each call whole.
+            call_id = call.get("id") or f"unnamed-{len(index_by_id)}"
+            call["index"] = index_by_id.setdefault(call_id, len(index_by_id))
+        else:
+            index_by_id.setdefault(call.get("id") or f"index-{call['index']}", call["index"])
+    if index_by_id and choice.get("finish_reason") == "stop":
+        choice["finish_reason"] = "tool_calls"
 
 
 class OpenAICompatAdapter(ProviderAdapter):
@@ -99,7 +155,7 @@ class OpenAICompatAdapter(ProviderAdapter):
         for key in ALLOWED_UPSTREAM_PARAMS:
             if key in request and request[key] is not None:
                 if key == "messages":
-                    payload[key] = _normalize_messages(request[key])
+                    payload[key] = _normalize_messages(request[key], self.provider_name)
                 else:
                     payload[key] = request[key]
 
@@ -262,6 +318,7 @@ class OpenAICompatAdapter(ProviderAdapter):
 
             got_first_content = False
             saw_finish_reason = False
+            tool_index_by_id: dict[str, int] = {}
             saw_done = False
             lines = resp.aiter_lines()
 
@@ -356,6 +413,7 @@ class OpenAICompatAdapter(ProviderAdapter):
                             message=f"{self.provider_name} sent malformed choices in stream chunk",
                         )
                     for c in raw_choices:
+                        _fix_streamed_tool_calls(c, tool_index_by_id)
                         if c.get("finish_reason") is not None:
                             saw_finish_reason = True
 

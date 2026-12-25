@@ -29,7 +29,7 @@ if str(REPO_ROOT) not in sys.path:
 MAX_TOKENS = 512
 
 PROVIDER_TEST_MODELS: dict[str, str] = {
-    "gemini": "gemini-2.5-flash-lite",
+    "gemini": "gemini-3.5-flash-lite",
     "groq": "openai/gpt-oss-20b",
     "anthropic": "claude-haiku-5-5",
     "openrouter": "openrouter/free",

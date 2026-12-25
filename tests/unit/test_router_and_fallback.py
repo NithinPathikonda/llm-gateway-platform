@@ -98,7 +98,7 @@ async def test_small_fixes_finish_reason_without_done_and_openrouter_timeout() -
             c
             async for c in adapter.stream(
                 {"messages": [{"role": "user", "content": "hi"}]},
-                registry.get_model("gemini-2.5-flash-lite"),
+                registry.get_model("gemini-3.5-flash-lite"),
             )
         ]
         assert chunks[0].data["choices"][0]["delta"]["content"] == "Done"
@@ -120,7 +120,7 @@ async def test_small_fixes_finish_reason_without_done_and_openrouter_timeout() -
         )
         gen = adapter.stream(
             {"messages": [{"role": "user", "content": "hi"}]},
-            registry.get_model("gemini-2.5-flash-lite"),
+            registry.get_model("gemini-3.5-flash-lite"),
         )
         await anext(gen)
         with pytest.raises(ProviderError) as exc_info:
@@ -136,7 +136,7 @@ def test_routing_policies_allowed_models_best_only_and_provider_diversity() -> N
             id=2,
             name="fast_subset",
             policy="fastest",
-            allowed_models=["gemini-2.5-flash-lite", "openai/gpt-oss-20b"],
+            allowed_models=["gemini-3.5-flash-lite", "openai/gpt-oss-20b"],
         ),
         RouteConfig(id=3, name="quality", policy="best", allowed_models=None),
     ]
@@ -167,9 +167,9 @@ def test_routing_policies_allowed_models_best_only_and_provider_diversity() -> N
         r_fast,
         None,
         registry,
-        ttft_ms_by_key={("gemini", "gemini-2.5-flash-lite"): 120.0, ("groq", "openai/gpt-oss-20b"): 300.0},
+        ttft_ms_by_key={("gemini", "gemini-3.5-flash-lite"): 120.0, ("groq", "openai/gpt-oss-20b"): 300.0},
     )
-    assert [m.id for m in c_fast] == ["gemini-2.5-flash-lite", "openai/gpt-oss-20b"]
+    assert [m.id for m in c_fast] == ["gemini-3.5-flash-lite", "openai/gpt-oss-20b"]
 
     # Policy "best" includes best_only model first
     r_best, _ = resolve_route("route:quality", ctx, registry)
@@ -235,7 +235,7 @@ async def test_chaos_on_each_provider_returns_200_plain_and_streaming_and_isolat
             base_url="http://test",
         ) as client:
             for chaos_prov, target_model in (
-                ("gemini", "gemini-2.5-flash-lite"),
+                ("gemini", "gemini-3.5-flash-lite"),
                 ("groq", "openai/gpt-oss-20b"),
                 ("anthropic", "claude-haiku-5-5"),
                 ("openrouter", "openrouter/free"),
@@ -265,13 +265,13 @@ async def test_chaos_on_each_provider_returns_200_plain_and_streaming_and_isolat
                         "Authorization": f"Bearer {TEAM_A_KEY}",
                         "X-Tomato-Chaos": "fail-provider=gemini",
                     },
-                    json={"model": "gemini-2.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
+                    json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
                 )
 
             team_b_resp = await client.post(
                 "/v1/chat/completions",
                 headers={"Authorization": f"Bearer {TEAM_B_KEY}"},
-                json={"model": "gemini-2.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
+                json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
             )
             assert team_b_resp.status_code == 200
             assert team_b_resp.headers["X-Tomato-Provider"] == "gemini"
@@ -318,7 +318,7 @@ async def test_fallback_before_content_closes_stream_and_after_content_never_swi
             resp = await client.post(
                 "/v1/chat/completions",
                 headers={"Authorization": f"Bearer {TEAM_A_KEY}"},
-                json={"model": "gemini-2.5-flash-lite", "messages": [{"role": "user", "content": "hi"}], "stream": True},
+                json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}], "stream": True},
             )
             assert resp.status_code == 200
             assert resp.headers["X-Tomato-Provider"] == "groq"
@@ -350,7 +350,7 @@ async def test_fallback_before_content_closes_stream_and_after_content_never_swi
             resp = await client.post(
                 "/v1/chat/completions",
                 headers={"Authorization": f"Bearer {TEAM_A_KEY}"},
-                json={"model": "gemini-2.5-flash-lite", "messages": [{"role": "user", "content": "hi"}], "stream": True},
+                json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}], "stream": True},
             )
             assert resp.status_code == 200
             assert resp.headers["X-Tomato-Provider"] == "gemini"
@@ -374,7 +374,7 @@ async def test_400_no_fallback_unconfigured_key_falls_back_redis_down_and_all_fa
                         "id": 1,
                         "name": "default",
                         "policy": "cheapest",
-                        "allowed_models": ["gemini-2.5-flash-lite", "openai/gpt-oss-20b"],
+                        "allowed_models": ["gemini-3.5-flash-lite", "openai/gpt-oss-20b"],
                     }
                 ],
             )
@@ -416,7 +416,7 @@ async def test_400_no_fallback_unconfigured_key_falls_back_redis_down_and_all_fa
             resp = await client.post(
                 "/v1/chat/completions",
                 headers={"Authorization": f"Bearer {TEAM_A_KEY}"},
-                json={"model": "gemini-2.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
+                json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
             )
             assert resp.status_code == 200
             assert resp.headers["X-Tomato-Provider"] == "groq"
@@ -442,7 +442,7 @@ async def test_400_no_fallback_unconfigured_key_falls_back_redis_down_and_all_fa
             resp = await client.post(
                 "/v1/chat/completions",
                 headers={"Authorization": f"Bearer {TEAM_A_KEY}"},
-                json={"model": "gemini-2.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
+                json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
             )
             assert resp.status_code == 400
             assert len(gemini_400.calls) == 1
@@ -477,7 +477,7 @@ async def test_400_no_fallback_unconfigured_key_falls_back_redis_down_and_all_fa
             assert resp.status_code == 503
             msg = resp.json()["error"]["message"]
             assert resp.json()["error"]["code"] == "all_providers_failed"
-            assert "gemini/gemini-2.5-flash-lite" in msg
+            assert "gemini/gemini-3.5-flash-lite" in msg
             assert "groq/openai/gpt-oss-20b" in msg
             # 429 with Retry-After=30s moved on immediately (1 attempt, not 2)
             assert len(gemini_429.calls) == 1

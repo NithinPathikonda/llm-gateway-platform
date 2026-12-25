@@ -14,7 +14,7 @@ from gateway.providers.openai_compat import OpenAICompatAdapter
 from shared.models import ModelConfig
 
 GEMINI_MODEL = ModelConfig(
-    id="gemini-2.5-flash-lite",
+    id="gemini-3.5-flash-lite",
     provider="gemini",
     input_usd_per_1m=0.10,
     output_usd_per_1m=0.40,
@@ -42,7 +42,7 @@ async def test_openai_compat_plain_and_tool_round_trip() -> None:
                 json={
                     "id": "chatcmpl-1",
                     "object": "chat.completion",
-                    "model": "gemini-2.5-flash-lite",
+                    "model": "gemini-3.5-flash-lite",
                     "choices": [
                         {
                             "index": 0,
@@ -71,7 +71,7 @@ async def test_openai_compat_plain_and_tool_round_trip() -> None:
             json={
                 "id": "chatcmpl-2",
                 "object": "chat.completion",
-                "model": "gemini-2.5-flash-lite",
+                "model": "gemini-3.5-flash-lite",
                 "choices": [
                     {
                         "index": 0,
@@ -428,3 +428,62 @@ async def test_openai_compat_error_handling_and_usage_stripping() -> None:
         ]
         assert "usage" not in chunks[0].data
         assert chunks[0].usage is not None and chunks[0].usage.total_tokens == 6
+
+
+def _tool_history(extra_content: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    call: dict[str, Any] = {
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "get_order", "arguments": "{}"},
+    }
+    if extra_content is not None:
+        call["extra_content"] = extra_content
+    return [
+        {"role": "user", "content": "Where is my order?"},
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "delivered"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_tool_history_works_when_a_conversation_moves_between_providers() -> None:
+    signed = {"google": {"thought_signature": "real-signature"}}
+    placeholder = {"google": {"thought_signature": "skip_thought_signature_validator"}}
+
+    async with httpx.AsyncClient() as client:
+
+        def sent_call(provider: str, history: list[dict[str, Any]]) -> dict[str, Any]:
+            adapter = OpenAICompatAdapter(
+                provider_name=provider, base_url="http://x", api_key="k", http_client=client
+            )
+            payload = adapter.build_payload({"messages": history}, GEMINI_MODEL, stream=False)
+            return payload["messages"][1]["tool_calls"][0]
+
+        # Gemini keeps a real signature and gets the placeholder when there is none.
+        assert sent_call("gemini", _tool_history(signed))["extra_content"] == signed
+        unsigned = _tool_history()
+        assert sent_call("gemini", unsigned)["extra_content"] == placeholder
+        assert "extra_content" not in unsigned[1]["tool_calls"][0]  # caller's copy unchanged
+        # Other providers never see the Gemini-only field.
+        assert "extra_content" not in sent_call("groq", _tool_history(signed))
+
+
+@pytest.mark.asyncio
+async def test_gemini_streamed_tool_calls_get_an_index_and_the_right_finish_reason() -> None:
+    def tool_chunk(call_id: str) -> str:
+        call = {"id": call_id, "type": "function", "function": {"name": "f", "arguments": "{}"}}
+        return json.dumps({"choices": [{"index": 0, "delta": {"tool_calls": [call]}}]})
+
+    finish = json.dumps({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+    events = [tool_chunk("call_a"), tool_chunk("call_b"), finish, "[DONE]"]
+
+    transport = httpx.MockTransport(lambda _request: _sse_response(events))
+    async with httpx.AsyncClient(transport=transport) as client:
+        adapter = OpenAICompatAdapter(
+            provider_name="gemini", base_url="http://x", api_key="k", http_client=client
+        )
+        request = {"messages": [{"role": "user", "content": "hi"}]}
+        choices = [c.data["choices"][0] async for c in adapter.stream(request, GEMINI_MODEL)]
+
+    assert [c["delta"]["tool_calls"][0]["index"] for c in choices[:2]] == [0, 1]
+    assert choices[2]["finish_reason"] == "tool_calls"

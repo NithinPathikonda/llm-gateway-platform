@@ -128,7 +128,7 @@ async def test_item1_plain_timeout_cap_and_no_retry_after_timeout(
             resp = await client.post(
                 "/v1/chat/completions",
                 headers={"Authorization": f"Bearer {TEST_KEY}"},
-                json={"model": "gemini-2.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
+                json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
             )
             elapsed = time.perf_counter() - t0
             assert resp.status_code == 200
@@ -203,8 +203,8 @@ async def test_item2_slow_redis_capped_at_250ms_and_skipped_for_rest_of_request(
 async def test_item3_fallback_header_excludes_unconfigured_providers_for_policy_only() -> None:
     redis = fakeredis_aio.FakeRedis(decode_responses=True)
     # openrouter is NOT configured (no key), gemini IS configured.
-    # Under cheapest policy, openrouter/free is cheaper than gemini-2.5-flash-lite,
-    # so policy must pick gemini-2.5-flash-lite as first choice (X-Tomato-Fallback: false).
+    # Under cheapest policy, openrouter/free is cheaper than gemini-3.5-flash-lite,
+    # so policy must pick gemini-3.5-flash-lite as first choice (X-Tomato-Fallback: false).
     app = create_app(
         settings=Settings(),
         db_pool=_SimpleRouteDB(),
@@ -271,7 +271,7 @@ async def test_item4_provider_4xx_classification_and_fallback() -> None:
                 resp = await client.post(
                     "/v1/chat/completions",
                     headers={"Authorization": f"Bearer {TEST_KEY}"},
-                    json={"model": "gemini-2.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
+                    json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
                 )
                 assert resp.status_code == 200
                 assert resp.headers["X-Tomato-Provider"] == "groq"
@@ -298,7 +298,7 @@ async def test_item4_provider_4xx_classification_and_fallback() -> None:
             resp = await client.post(
                 "/v1/chat/completions",
                 headers={"Authorization": f"Bearer {TEST_KEY}"},
-                json={"model": "gemini-2.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
+                json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
             )
             assert resp.status_code == 400
             assert len(groq_unused.calls) == 0
@@ -326,20 +326,20 @@ async def test_item5_ttft_recorded_only_for_streaming_calls() -> None:
             r_plain = await client.post(
                 "/v1/chat/completions",
                 headers={"Authorization": f"Bearer {TEST_KEY}"},
-                json={"model": "gemini-2.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
+                json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
             )
             assert r_plain.status_code == 200
             await asyncio.sleep(0)
-            assert await redis.get("ttft:gemini:gemini-2.5-flash-lite") is None
+            assert await redis.get("ttft:gemini:gemini-3.5-flash-lite") is None
 
             r_stream = await client.post(
                 "/v1/chat/completions",
                 headers={"Authorization": f"Bearer {TEST_KEY}"},
-                json={"model": "gemini-2.5-flash-lite", "messages": [{"role": "user", "content": "hi"}], "stream": True},
+                json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}], "stream": True},
             )
             assert r_stream.status_code == 200
             await asyncio.sleep(0)
-            assert await redis.get("ttft:gemini:gemini-2.5-flash-lite") is not None
+            assert await redis.get("ttft:gemini:gemini-3.5-flash-lite") is not None
     await redis.aclose()
 
 
@@ -350,7 +350,7 @@ async def test_item5_ttft_recorded_only_for_streaming_calls() -> None:
 async def test_item6_malformed_or_old_route_cache_reloads_from_postgres() -> None:
     redis = fakeredis_aio.FakeRedis(decode_responses=True)
     db = _SimpleRouteDB(
-        routes=[{"id": 1, "name": "default", "policy": "best", "allowed_models": ["gemini-2.5-flash-lite"]}]
+        routes=[{"id": 1, "name": "default", "policy": "best", "allowed_models": ["gemini-3.5-flash-lite"]}]
     )
     auth = KeyAuthenticator()
 
@@ -388,29 +388,29 @@ async def test_item7_stale_probe_cannot_close_or_reopen_and_survives_script_flus
 
     # Open breaker for 20 s
     for _ in range(5):
-        await breaker.record_failure("gemini", "gemini-2.5-flash-lite")
+        await breaker.record_failure("gemini", "gemini-3.5-flash-lite")
     clock.advance_s(21)
 
     # Flush Redis script cache (simulates Redis restart losing Lua cache)
     await redis.script_flush()
 
-    probe1 = await breaker.check("gemini", "gemini-2.5-flash-lite")
+    probe1 = await breaker.check("gemini", "gemini-3.5-flash-lite")
     assert probe1.is_probe is True
 
     # Simulate probe1's lock expiring and probe2 acquiring the lock
-    await redis.delete("cb:live:gemini:gemini-2.5-flash-lite:probe")
-    probe2 = await breaker.check("gemini", "gemini-2.5-flash-lite")
+    await redis.delete("cb:live:gemini:gemini-3.5-flash-lite:probe")
+    probe2 = await breaker.check("gemini", "gemini-3.5-flash-lite")
     assert probe2.is_probe is True
     assert probe2.probe_token != probe1.probe_token
 
     # Stale probe1 finishes late with success -> MUST NOT close breaker or delete probe2's lock
-    state, _ = await breaker.record_success("gemini", "gemini-2.5-flash-lite", decision=probe1)
+    state, _ = await breaker.record_success("gemini", "gemini-3.5-flash-lite", decision=probe1)
     assert state == "open"
-    assert await redis.get("cb:live:gemini:gemini-2.5-flash-lite:probe") == probe2.probe_token
+    assert await redis.get("cb:live:gemini:gemini-3.5-flash-lite:probe") == probe2.probe_token
 
     # Stale probe1 releasing probe -> MUST NOT delete probe2's lock
-    await breaker.release_probe("gemini", "gemini-2.5-flash-lite", decision=probe1)
-    assert await redis.get("cb:live:gemini:gemini-2.5-flash-lite:probe") == probe2.probe_token
+    await breaker.release_probe("gemini", "gemini-3.5-flash-lite", decision=probe1)
+    assert await redis.get("cb:live:gemini:gemini-3.5-flash-lite:probe") == probe2.probe_token
     await redis.aclose()
 
 
@@ -423,12 +423,13 @@ async def test_item8_all_breakers_open_tries_closest_to_recovery() -> None:
     clock = _Clock()
     breaker = CircuitBreaker(redis, clock_ms=clock)
 
-    # Open groq first (earliest recovery), then open gemini 5 s later
+    # Open gemini first (earliest recovery), then groq 5 s later. Groq is cheaper, so
+    # choosing gemini shows that recovery time decides, not price.
     for _ in range(5):
-        await breaker.record_failure("groq", "openai/gpt-oss-20b")
+        await breaker.record_failure("gemini", "gemini-3.5-flash-lite")
     clock.advance_s(5)
     for _ in range(5):
-        await breaker.record_failure("gemini", "gemini-2.5-flash-lite")
+        await breaker.record_failure("groq", "openai/gpt-oss-20b")
 
     db = _SimpleRouteDB(
         routes=[
@@ -436,7 +437,7 @@ async def test_item8_all_breakers_open_tries_closest_to_recovery() -> None:
                 "id": 1,
                 "name": "default",
                 "policy": "cheapest",
-                "allowed_models": ["gemini-2.5-flash-lite", "openai/gpt-oss-20b"],
+                "allowed_models": ["gemini-3.5-flash-lite", "openai/gpt-oss-20b"],
             }
         ]
     )
@@ -445,8 +446,8 @@ async def test_item8_all_breakers_open_tries_closest_to_recovery() -> None:
         db_pool=db,
         redis_client=redis,
         providers={
-            "gemini": MockProviderAdapter(provider_name="gemini", reply_text="gemini"),
-            "groq": MockProviderAdapter(provider_name="groq", reply_text="groq-closest"),
+            "gemini": MockProviderAdapter(provider_name="gemini", reply_text="gemini-closest"),
+            "groq": MockProviderAdapter(provider_name="groq", reply_text="groq"),
         },
         breaker=breaker,
         sleep_fn=_no_sleep,
@@ -461,7 +462,7 @@ async def test_item8_all_breakers_open_tries_closest_to_recovery() -> None:
                 json={"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
             )
             assert resp.status_code == 200
-            assert resp.headers["X-Tomato-Provider"] == "groq"
+            assert resp.headers["X-Tomato-Provider"] == "gemini"
             assert resp.headers["X-Tomato-Fallback"] == "true"
     await redis.aclose()
 
@@ -473,7 +474,7 @@ async def test_item8_cancelled_half_open_probe_through_full_request_path_release
     breaker = CircuitBreaker(redis, clock_ms=clock)
 
     for _ in range(5):
-        await breaker.record_failure("gemini", "gemini-2.5-flash-lite")
+        await breaker.record_failure("gemini", "gemini-3.5-flash-lite")
     clock.advance_s(21)
 
     entered = asyncio.Event()
@@ -522,7 +523,7 @@ async def test_item8_cancelled_half_open_probe_through_full_request_path_release
                 client.post(
                     "/v1/chat/completions",
                     headers={"Authorization": f"Bearer {TEST_KEY}"},
-                    json={"model": "gemini-2.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
+                    json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
                 )
             )
             await entered.wait()
@@ -534,10 +535,10 @@ async def test_item8_cancelled_half_open_probe_through_full_request_path_release
             resp = await client.post(
                 "/v1/chat/completions",
                 headers={"Authorization": f"Bearer {TEST_KEY}"},
-                json={"model": "gemini-2.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
+                json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
             )
             assert resp.status_code == 200
             await asyncio.sleep(0)
-            d = await breaker.check("gemini", "gemini-2.5-flash-lite")
+            d = await breaker.check("gemini", "gemini-3.5-flash-lite")
             assert d.state == "closed"
     await redis.aclose()

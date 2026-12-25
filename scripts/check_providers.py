@@ -49,6 +49,8 @@ def _extract_error_message(resp: httpx.Response, secrets: tuple[str, ...] = ()) 
     raw = ""
     try:
         body = resp.json()
+        if isinstance(body, list) and body:
+            body = body[0]  # Gemini wraps its error object in a list.
         if isinstance(body, dict):
             err = body.get("error")
             if isinstance(err, dict) and err.get("message"):
@@ -93,7 +95,7 @@ async def check_gemini_chat(client: httpx.AsyncClient, api_key: str) -> CheckRes
         f"{GEMINI_BASE_URL}/chat/completions",
         headers={"Authorization": f"Bearer {api_key}"},
         json={
-            "model": "gemini-2.5-flash-lite",
+            "model": "gemini-3.5-flash-lite",
             "messages": [{"role": "user", "content": "Reply with OK"}],
             "max_tokens": 8,
             "reasoning_effort": "none",
@@ -104,7 +106,7 @@ async def check_gemini_chat(client: httpx.AsyncClient, api_key: str) -> CheckRes
         data = resp.json()
         if not isinstance(data, dict) or not data.get("choices"):
             return CheckResult("gemini (chat)", "FAIL", "error: ValueError", elapsed_ms)
-        model = data.get("model", "gemini-2.5-flash-lite")
+        model = data.get("model", "gemini-3.5-flash-lite")
         return CheckResult("gemini (chat)", "OK", f"HTTP 200, model={model}", elapsed_ms)
     msg = _extract_error_message(resp, (api_key,))
     detail = f"HTTP {resp.status_code}: {msg}" if msg else f"HTTP {resp.status_code}"
