@@ -7,6 +7,7 @@ Routes:
     POST /v1/chat/completions  OpenAI-compatible chat, plain or streaming.
     *    /api/{path}           Forwarded to the internal control service.
     *    /admin, /admin/{path} Forwarded to the internal control service.
+    *    /agent, /agent/{path} Forwarded to the internal refund agent service.
 
 This file only wires things together. The chat logic lives in gateway/pipeline.py.
 """
@@ -41,7 +42,7 @@ from gateway.providers.base import (
     create_provider_http_client,
     disable_client_cookies,
 )
-from gateway.proxy import create_control_http_client, proxy_to_control
+from gateway.proxy import create_control_http_client, proxy_to_agent, proxy_to_control
 from gateway.traces import TraceExporter, TraceRecorder
 from shared.config import Settings, get_settings
 from shared.db import check_db_health, create_db_pool
@@ -372,6 +373,26 @@ def create_app(
             request,
             f"/admin/{path}",
             control_url=cfg.control_url,
+            http_client=app.state.control_http_client,
+        )
+
+    @app.api_route("/agent", methods=PROXY_METHODS)
+    async def agent_root_proxy(request: Request) -> Response:
+        """Forward /agent to the internal refund agent service."""
+        return await proxy_to_agent(
+            request,
+            "/agent",
+            agent_url=cfg.agent_url,
+            http_client=app.state.control_http_client,
+        )
+
+    @app.api_route("/agent/{path:path}", methods=PROXY_METHODS)
+    async def agent_subpath_proxy(request: Request, path: str) -> Response:
+        """Forward any /agent/* request to the internal refund agent service."""
+        return await proxy_to_agent(
+            request,
+            f"/agent/{path}",
+            agent_url=cfg.agent_url,
             http_client=app.state.control_http_client,
         )
 

@@ -2,7 +2,7 @@
 
 One API for calling many LLM providers. Apps send OpenAI-style requests to this gateway, and it authenticates them, chooses a model, calls Gemini, Groq, Anthropic or OpenRouter, and returns the answer in OpenAI's format.
 
-> **Status: in progress.** The gateway API, routing/fallback, rate limits/budgets, guardrails (PII redaction, blocked topics, JSON schema repair), semantic cache, async request tracing (`gateway` → Redis Stream → `worker` → Postgres), and the `/admin` observability dashboard are built, unit tested (187 passing tests), and verified end-to-end in local Docker Compose; not yet deployed publicly. The prompt registry, evals, and team management pages are built and were checked locally against real Postgres and Redis, but not yet in Compose. The refund agent is not finished. [CHECKLIST.md](CHECKLIST.md) has the exact status.
+> **Status: in progress.** The gateway API, routing/fallback, rate limits/budgets, guardrails (PII redaction, blocked topics, JSON schema repair), semantic cache, async request tracing (`gateway` → Redis Stream → `worker` → Postgres), the `/admin` pages (dashboard, traces, teams, prompts and evals), and the `/agent` customer refund assistant are built, unit tested (197 passing tests), and verified end-to-end in local Docker Compose; not yet deployed publicly. An MCP server is planned. [CHECKLIST.md](CHECKLIST.md) has the exact status.
 
 ## What works today
 
@@ -19,6 +19,7 @@ One API for calling many LLM providers. Apps send OpenAI-style requests to this 
 - Prompt registry (`/admin/prompts`): saved templates with `{{variables}}`, versions that never change, a line-by-line diff, and promotion that changes the next request without a deploy
 - Evals (`/admin/evals`): run up to 200 answers in the background across prompt versions and models, then compare accuracy, time and cost. Fallback is off, so every result belongs to the model it names, and missing answers are never counted as wrong
 - Team management (`/admin/teams`): create teams, issue and revoke keys, and change budgets, blocked topics, cache settings and routing. The `judge` login can change only teams it created, within small limits
+- Reference customer refund agent (`/agent`, port 8002): custom 6-step / 60-second tool loop calling LLMs exclusively through the gateway (`/v1/chat/completions` with consistent `X-Tomato-Trace-Group`), deterministic Python refund policy inside a single `SELECT ... FOR UPDATE` Postgres transaction (< 24 hours, not already refunded, `Decimal` micro-rupees `0 < amount <= order_total`, `> ₹1,000` queued as `pending_review` instead of an instant refund), reply truth guard + live Postgres verification panel alongside every chat reply, Redis per-minute and per-day public quota protection (1,000-character message cap), expiring server-side sessions, and strict CSP (`default-src 'none'; script-src 'self'`)
 - Bounded Postgres checkouts (`db_connection`) across auth, budgets, cache, worker, dashboard, eval hooks, and `/healthz`, plus dedicated cookie-free `httpx` clients for provider and control-proxy calls
 - One consistent JSON error format (returning `X-Tomato-Trace-Id` on all post-auth errors)
 - Test hooks that create a team and an API key
@@ -28,7 +29,7 @@ One API for calling many LLM providers. Apps send OpenAI-style requests to this 
 ```mermaid
 flowchart LR
     Client -->|/v1/*| Gateway
-    Client -->|/api/* and /admin*| Gateway
+    Client -->|/api/*, /admin*, /agent*| Gateway
     Gateway -->|limits, budgets, breakers, stream| Redis[(Redis)]
     Gateway -->|semantic cache & key miss| Postgres[(Postgres)]
     Gateway --> Adapter[Provider adapter]
@@ -38,6 +39,10 @@ flowchart LR
     Redis -->|eval_jobs| Worker
     Worker -->|eval questions| Gateway
     Gateway -->|cookie-free proxy| Control[Control service]
+    Gateway -->|75 s cookie-free proxy| Agent[Refund agent]
+    Agent -->|/v1/chat/completions + trace group| Gateway
+    Agent -->|orders & FOR UPDATE refunds| Postgres
+    Agent -->|public RPM/RPD & sessions| Redis
     Control --> Postgres
     Control --> Redis
 ```
@@ -59,11 +64,12 @@ For a chat request:
 
 | Path | What it does |
 |---|---|
-| [gateway/](gateway/) | Public service: auth, rate limits, budgets, semantic cache, embeddings, trace queue, routing, circuit breakers, chat pipeline, `/api/*` & `/admin*` proxy |
+| [gateway/](gateway/) | Public service: auth, rate limits, budgets, semantic cache, embeddings, trace queue, routing, circuit breakers, chat pipeline, `/api/*`, `/admin*` & `/agent*` proxy |
 | [gateway/guardrails/](gateway/guardrails/) | PII redaction, blocked-topic classification, and JSON schema validation/repair |
 | [gateway/providers/](gateway/providers/) | One adapter per provider API style, plus an in-memory mock for tests |
 | [control/](control/) | Internal control plane: `/admin` login, dashboard, traces, teams, prompts, datasets and evals pages, and evaluation hooks |
 | [worker/](worker/) | Background Redis Stream consumers: one saves traces to Postgres, one runs evals; both recover unfinished work with `XAUTOCLAIM` |
+| [agent/](agent/) | Reference customer refund assistant (`/agent`): custom 6-step loop, `FOR UPDATE` refund tools, Redis public limits, expiring sessions, and UI |
 | [shared/](shared/) | Settings, Postgres/Redis clients, error format, PII text/log filter, Lua scripts, and `models.yaml` |
 | [migrations/](migrations/) | Numbered plain SQL files and their runner |
 | [scripts/](scripts/) | Manual checks that call real providers |
@@ -104,12 +110,20 @@ cp .env.example .env    # add provider key(s); set SESSION_SECRET + ADMIN_PASSWO
 docker compose up -d --build
 ```
 
-This starts Postgres, Redis, the migrations job, the gateway, the control service, and the trace worker. The gateway (and `/admin` dashboard) is at `http://localhost:8000`.
+This starts Postgres, Redis, the migrations job, the gateway, the control service, the trace worker, and the refund agent. The gateway (`/admin` dashboard and `/agent` refund assistant) is at `http://localhost:8000`.
+
+To enable `/agent`, provision its dedicated team and hashed API key (printed once on request) and seed the four demo orders (`TOM-1001`..`TOM-1004`). For new visitors, the agent also resets these orders about 12 hours after the last reset, so the eligible ones never become too old to try:
+
+```bash
+uv run python scripts/create_agent_key.py --print-key   # copy AGENT_API_KEY into .env
+uv run python scripts/seed_demo_orders.py --reset
+docker compose up -d agent
+```
 
 To run the code outside Docker while developing, you also need Python 3.15 and [uv](https://docs.astral.sh/uv/). Stop the app containers first, because they use the same ports:
 
 ```bash
-docker compose stop gateway control worker
+docker compose stop gateway control worker agent
 uv sync
 uv run python -m migrations.runner
 ```
@@ -118,6 +132,7 @@ Then start each service in its own terminal:
 
 ```bash
 uv run uvicorn control.app:app --port 8001
+uv run uvicorn agent.app:app --port 8002
 uv run uvicorn gateway.app:app --port 8000
 uv run python -m worker.main
 ```
@@ -158,6 +173,7 @@ uv run python scripts/check_sdk.py
 2. Create the **gateway** service from this repo's `Dockerfile`, with a public domain.
 3. Create the **control** service from the same `Dockerfile`, without a public domain. Set its start command to `sh -c "uv run --no-sync uvicorn control.app:app --host 0.0.0.0 --port 8001"`.
 4. Create the **worker** service from the same `Dockerfile`, without a public domain. Set its start command to `uv run --no-sync python -m worker.main`.
-5. Set the variables listed in `.env.example` on the services (`SESSION_SECRET`, `ADMIN_PASSWORD`, and `JUDGE_PASSWORD` on `control`). On the gateway, `CONTROL_URL` is `http://control.railway.internal:8001`. On the worker, `GATEWAY_URL` is the gateway's address, which evals need.
-6. Run the migrations once against the production database.
-7. Open `/healthz` on the public domain. Both `postgres` and `redis` should be `ok`.
+5. Create the **agent** service from the same `Dockerfile`, without a public domain. Set its start command to `sh -c "uv run --no-sync uvicorn agent.app:app --host 0.0.0.0 --port 8002"`.
+6. Set the variables listed in `.env.example` on the services (`SESSION_SECRET`, `ADMIN_PASSWORD`, and `JUDGE_PASSWORD` on `control`; `AGENT_API_KEY` and `GATEWAY_URL=http://gateway.railway.internal:8000` on `agent`). The worker needs the same `GATEWAY_URL` for evals. On the gateway, set `CONTROL_URL=http://control.railway.internal:8001` and `AGENT_URL=http://agent.railway.internal:8002`.
+7. Run the migrations (and `scripts/create_agent_key.py --print-key` + `scripts/seed_demo_orders.py --reset`) against the production database.
+8. Open `/healthz` on the public domain. Both `postgres` and `redis` should be `ok`.
