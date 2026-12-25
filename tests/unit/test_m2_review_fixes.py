@@ -92,7 +92,7 @@ async def _no_sleep(_s: float) -> None:
 async def test_item1_plain_timeout_cap_and_no_retry_after_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("gateway.pipeline.PLAIN_ATTEMPT_CAP_S", 0.05)
+    monkeypatch.setattr("gateway.execution.PLAIN_ATTEMPT_CAP_S", 0.05)
 
     class HangingAdapter(ProviderAdapter):
         provider_name = "gemini"

@@ -38,7 +38,7 @@ For a chat request:
 4. [gateway/guardrails/pii.py](gateway/guardrails/pii.py) redacts PII from the request; everything after this uses only the redacted copy.
 5. [gateway/guardrails/topics.py](gateway/guardrails/topics.py) checks blocked topics (English/Hindi keywords, then free-tier classifier with a 1-hour Redis cache).
 6. [gateway/router.py](gateway/router.py) orders candidate models and [gateway/budget.py](gateway/budget.py) reserves team budget before calling upstream.
-7. [gateway/pipeline.py](gateway/pipeline.py) calls adapters in [gateway/providers/](gateway/providers/) with retries, [gateway/breaker.py](gateway/breaker.py) circuit breakers, chaos handling, and fallback within one 90-second deadline.
+7. [gateway/execution.py](gateway/execution.py) calls adapters in [gateway/providers/](gateway/providers/) with retries, [gateway/breaker.py](gateway/breaker.py) circuit breakers, chaos handling, and fallback within one 90-second deadline.
 8. If a JSON schema was requested, [gateway/guardrails/schema.py](gateway/guardrails/schema.py) validates the answer and makes at most one budgeted repair call before returning JSON or replaying SSE.
 9. [gateway/budget.py](gateway/budget.py) settles exact spend in `finally`.
 
@@ -55,7 +55,7 @@ For a chat request:
 | [scripts/](scripts/) | Manual checks that call real providers |
 | [tests/unit/](tests/unit/) | Automated tests using fakes only (no network, Postgres, or Redis needed) |
 
-**New here?** Read [gateway/app.py](gateway/app.py), [gateway/pipeline.py](gateway/pipeline.py), [gateway/providers/base.py](gateway/providers/base.py), then [gateway/guardrails/pii.py](gateway/guardrails/pii.py).
+**New here?** Read [gateway/app.py](gateway/app.py), [gateway/pipeline.py](gateway/pipeline.py), [gateway/execution.py](gateway/execution.py), [gateway/providers/base.py](gateway/providers/base.py), then [gateway/guardrails/pii.py](gateway/guardrails/pii.py).
 
 ## Run it locally
 

@@ -13,7 +13,7 @@ import math
 from decimal import ROUND_CEILING, Decimal
 from typing import Any
 
-from gateway.providers.base import Usage
+from gateway.providers.base import StreamChunk, Usage
 from shared.models import ModelConfig
 
 DEFAULT_OUTPUT_CAP = 1024
@@ -194,3 +194,66 @@ def reserve_input_tokens_upper_bound(request_dict: dict[str, Any]) -> int:
         payload["response_format"] = request_dict["response_format"]
     raw_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return len(raw_bytes) + TEMPLATE_OVERHEAD_TOKENS
+
+
+class StreamMeter:
+    """Adds up what a provider stream has produced, so it can be charged correctly.
+
+    ``text`` includes hidden reasoning, because providers bill for it as output.
+    """
+
+    def __init__(self) -> None:
+        """Start with nothing received."""
+        self._text_parts: list[str] = []
+        self._tool_calls: dict[int, dict[str, str]] = {}
+        self._reported: Usage | None = None
+
+    @property
+    def text(self) -> str:
+        """Return all text received so far, including hidden reasoning."""
+        return "".join(self._text_parts)
+
+    @property
+    def tool_calls(self) -> list[dict[str, Any]]:
+        """Return the tool calls received so far, joined from their fragments."""
+        return [{"function": call} for _, call in sorted(self._tool_calls.items())]
+
+    def add(self, chunk: StreamChunk) -> None:
+        """Count one chunk.
+
+        Only the latest usage report is kept. Some providers send a running total with
+        every chunk, so adding the reports together would charge too much.
+        """
+        if chunk.usage is not None:
+            self._reported = chunk.usage
+        for choice in chunk.data.get("choices") or []:
+            delta = choice.get("delta") if isinstance(choice, dict) else None
+            if not isinstance(delta, dict):
+                continue
+            for name in ("content", "reasoning", "reasoning_content"):
+                if isinstance(delta.get(name), str):
+                    self._text_parts.append(delta[name])
+            for fragment in delta.get("tool_calls") or []:
+                if isinstance(fragment, dict):
+                    self._add_tool_fragment(fragment)
+
+    def _add_tool_fragment(self, fragment: dict[str, Any]) -> None:
+        """Join one piece of a tool call to the call with the same index."""
+        call = self._tool_calls.setdefault(
+            int(fragment.get("index") or 0), {"name": "", "arguments": ""}
+        )
+        function = fragment.get("function")
+        if isinstance(function, dict):
+            call["name"] = str(function.get("name") or call["name"])
+            call["arguments"] += str(function.get("arguments") or "")
+
+    def total(self, request: dict[str, Any], *, truncated: bool) -> Usage:
+        """Return the usage to charge. ``truncated`` means the stream did not finish."""
+        usage, _ = resolve_usage(
+            self._reported,
+            request_dict=request,
+            output_text=self.text,
+            output_tool_calls=self.tool_calls,
+            truncated=truncated,
+        )
+        return usage

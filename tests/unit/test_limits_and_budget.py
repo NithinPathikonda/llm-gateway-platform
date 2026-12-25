@@ -32,8 +32,8 @@ from gateway.providers.base import (
     Usage,
 )
 from gateway.providers.mock import MockProviderAdapter
-from gateway.pipeline import _accumulate_stream_chunk
 from gateway.usage import (
+    StreamMeter,
     calculate_cost_micro_inr,
     estimate_output_tokens,
     estimate_text_tokens,
@@ -962,10 +962,11 @@ async def test_very_large_reservation_still_counts_as_open() -> None:
 
 
 def test_reasoning_text_is_counted_when_a_stream_is_cut_short() -> None:
-    parts: list[str] = []
-    chunk = StreamChunk(data={"choices": [{"index": 0, "delta": {"reasoning": "thinking"}}]})
-    _accumulate_stream_chunk(chunk, parts, {})
-    assert parts == ["thinking"]
+    meter = StreamMeter()
+    meter.add(
+        StreamChunk(data={"choices": [{"index": 0, "delta": {"reasoning": "thinking"}}]})
+    )
+    assert meter.text == "thinking"
 
 
 @pytest.mark.asyncio

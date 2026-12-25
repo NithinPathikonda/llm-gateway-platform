@@ -11,10 +11,9 @@ import pytest
 from uvicorn.logging import AccessFormatter
 
 from gateway.breaker import CircuitBreaker
+from gateway.execution import CollectedCallResult, _answer_text
 from gateway.guardrails.pii import redact_request
 from gateway.guardrails.schema import (
-    CollectedCallResult,
-    _answer_text,
     _validate_call,
     validate_client_response_format,
     validate_output,
