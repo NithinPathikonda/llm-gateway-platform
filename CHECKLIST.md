@@ -6,9 +6,9 @@ The single source of truth for progress.
 - **Live:** the behaviour was checked on the deployed URL.
 - ✅ done · 🟡 partly done · ⬜ not done or not confirmed
 
-Do not mark something done because the code looks right. Last reviewed: 25 Dec 2026, with 45 unit tests passing and no live checks run.
+Do not mark something done because the code looks right. Last reviewed: 25 Dec 2026, with 161 unit tests passing and local Docker Compose semantic-cache + frozen-Postgres verification completed (public deployment not yet verified).
 
-**Next:** finish M1 by running `scripts/check_sdk.py` against real providers, then start M2.
+**Next:** review M5, commit, then start M6 (observability: traces, worker, dashboard).
 
 ## Scoring map
 
@@ -89,20 +89,22 @@ Unknown models currently use the cheapest configured model. Team policy arrives 
 | JSON schema validated, with exactly one repair retry | ✅ | ⬜ |
 | Order IDs and prices are not mistaken for PII | ✅ | ⬜ |
 
-Logs are redacted process-wide (gateway and control); `redact_text()` and the `pii_redacted` flag are ready for cache (M5) and traces (M6).
+Logs are redacted process-wide (gateway and control) and PII-containing requests/answers never enter the semantic cache (M5); traces arrive in M6.
 
 ## M5: Semantic cache (brief M4)
 
 | Item | Built | Live |
 |---|:-:|:-:|
-| A paraphrase hits | ⬜ | ⬜ |
-| Per-team similarity threshold and TTL | ⬜ | ⬜ |
-| One team never receives another team's answer | ⬜ | ⬜ |
-| Changed numbers, IDs, negation or opposites miss | ⬜ | ⬜ |
-| Threshold chosen from labelled pairs with zero wrong hits | ⬜ | ⬜ |
-| Tool, PII, chaos and time-sensitive requests skip the cache | ⬜ | ⬜ |
-| Embedding failure becomes a miss, not an error | ⬜ | ⬜ |
-| Hit-rate metric | ⬜ | ⬜ |
+| A paraphrase hits | ✅ | ⬜ |
+| Per-team similarity threshold and TTL | ✅ | ⬜ |
+| One team never receives another team's answer | ✅ | ⬜ |
+| Changed numbers, IDs, negation or opposites miss | ✅ | ⬜ |
+| Threshold chosen from labelled pairs with zero wrong hits | ✅ | ⬜ |
+| Tool, PII, chaos and time-sensitive requests skip the cache | ✅ | ⬜ |
+| Embedding failure becomes a miss, not an error | ✅ | ⬜ |
+| Hit-rate metric | ✅ | ⬜ |
+
+Verified locally in Docker Compose (`EVAL_HOOKS_ENABLED=true`, three-step verification at default candidate threshold `0.90` with `0/20` wrong hits and `16/20` right hits on 40 labelled pairs via `scripts/tune_cache_threshold.py`, plus `docker compose pause/unpause postgres` resilience); public deployed URL not yet checked.
 
 ## M6: Observability (brief M7)
 
