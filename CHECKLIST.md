@@ -6,9 +6,9 @@ The single source of truth for progress.
 - **Live:** the behaviour was checked on the deployed URL.
 - ✅ done · 🟡 partly done · ⬜ not done or not confirmed
 
-Do not mark something done because the code looks right. Last reviewed: 25 Dec 2026, with 197 unit tests passing and local Docker Compose end-to-end verification completed across gateway, control, worker, agent, Postgres, and Redis (public deployment not yet verified).
+Do not mark something done because the code looks right. Last reviewed: 25 Dec 2026, with 201 unit tests passing and local Docker Compose end-to-end verification completed across gateway, control, worker, agent, Postgres, and Redis (public deployment not yet verified).
 
-**Next:** public deployment, then the load test and the MCP server bonus.
+**Next:** public deployment, then the load test.
 
 ## Scoring map
 
@@ -140,9 +140,9 @@ Verified locally in Docker Compose (plain, stream, chaos, cache hit, 429, blocke
 | Eligible, late, duplicate and high-value refunds handled correctly | ✅ | ⬜ |
 | Refund rules enforced in code, not only in the prompt | ✅ | ⬜ |
 | Agent traces grouped and visible | ✅ | ⬜ |
-| Bonus: MCP server answers "which team spent the most yesterday?" | ⬜ | ⬜ |
+| Bonus: MCP server answers "which team spent the most yesterday?" | ✅ | ⬜ |
 
-Refund agent verified locally in Docker Compose (`/agent` through gateway proxy, `TOM-1001`..`TOM-1004`, repeat refund rejection, prompt-injection rejection, post-tool Gemini completions, and grouped traces in `/admin/traces`); MCP server and public deployed URL not yet built/checked.
+Refund agent verified locally in Docker Compose (`/agent` through gateway proxy, `TOM-1001`..`TOM-1004`, repeat refund rejection, prompt-injection rejection, post-tool Gemini completions, and grouped traces in `/admin/traces`); The MCP server was checked the same way with the official client. The public URL is not checked yet.
 
 ## M9: Load test and documentation (brief G2)
 

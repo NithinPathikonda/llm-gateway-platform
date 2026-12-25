@@ -20,6 +20,7 @@ One API for using many AI models safely. Apps send OpenAI-style requests to this
 | **Semantic cache** | Reuses an answer for the same question asked in different words |
 | **Dashboard and traces** | Shows speed, errors, cost and every request |
 | **Prompts and evals** | Saves prompt versions, tests them on several models, and switches without a deploy |
+| **MCP server** | AI clients can ask "which team spent the most yesterday?" |
 | **Refund agent** | An example app that looks up orders and issues refunds under strict rules |
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how each part works and why.
@@ -41,6 +42,7 @@ curl http://localhost:8000/healthz
 | `http://localhost:8000/v1` | The API |
 | `http://localhost:8000/admin` | Dashboard, traces, teams, prompts and evals |
 | `http://localhost:8000/agent` | Refund agent |
+| `http://localhost:8000/mcp` | MCP server for AI clients |
 
 The refund agent needs its own API key. Create one, put it in `.env` as `AGENT_API_KEY`, and restart the agent:
 
@@ -98,6 +100,21 @@ curl http://localhost:8000/v1/chat/completions \
 
 **Run an eval.** Open `/admin/evals` and compare versions 1 and 2 of `refund-classifier` on the `refund-messages` dataset. Both are included. In one real run on 20 questions, version 2 scored 100% on Gemini and 85% on Groq; version 1 scored 40% and 30%.
 
+**Ask from an AI client.** Any MCP client that supports Streamable HTTP and custom headers can connect:
+
+```json
+{
+  "mcpServers": {
+    "tomato": {
+      "url": "http://localhost:8000/mcp",
+      "headers": {"Authorization": "Bearer YOUR_TOKEN"}
+    }
+  }
+}
+```
+
+Then ask: *"Which team spent the most yesterday?"* With `MCP_ADMIN_TOKEN`, it sees every team. With a team's API key, it sees only that team. It can only read, and days follow India time.
+
 ### Useful headers
 
 | Header | Direction | Meaning |
@@ -138,7 +155,7 @@ Passwords are never stored in this repo.
 | [gateway/](gateway/) | The public API. Start with [app.py](gateway/app.py), then [pipeline.py](gateway/pipeline.py) |
 | [gateway/guardrails/](gateway/guardrails/) | Privacy, topics and JSON checks |
 | [gateway/providers/](gateway/providers/) | One adapter for each provider style |
-| [control/](control/) | Admin pages and test hooks |
+| [control/](control/) | Admin pages, MCP server and test hooks |
 | [worker/](worker/) | Saves traces and runs evals |
 | [agent/](agent/) | Refund agent |
 | [shared/](shared/) | Settings, database, Redis scripts and the model list |
@@ -152,7 +169,7 @@ uv sync
 uv run pytest -q
 ```
 
-The 197 tests use fakes, so they need no network, database or keys. Running code outside Docker needs Python 3.15 and [uv](https://docs.astral.sh/uv/).
+The 201 tests use fakes, so they need no network, database or keys. Running code outside Docker needs Python 3.15 and [uv](https://docs.astral.sh/uv/).
 
 These call real providers and use free quota:
 
@@ -174,7 +191,7 @@ Postgres runs on Neon; everything else runs on Railway. Create a Redis database 
 
 1. Set `DATABASE_URL` and `REDIS_URL` on all four. Use Neon's direct (not pooled) address, without `channel_binding=require`.
 2. On `gateway`, set the provider keys, `PORT=8000`, `CONTROL_URL=http://control.railway.internal:8001` and `AGENT_URL=http://agent.railway.internal:8002`.
-3. On `control`, set `ADMIN_PASSWORD`, `JUDGE_PASSWORD`, `SESSION_SECRET` and `EVAL_HOOKS_ENABLED=true`. Set the pre-deploy command to `uv run --no-sync python -m migrations.runner`, which creates the tables.
+3. On `control`, set `ADMIN_PASSWORD`, `JUDGE_PASSWORD`, `SESSION_SECRET`, `MCP_ADMIN_TOKEN` and `EVAL_HOOKS_ENABLED=true`. Set the pre-deploy command to `uv run --no-sync python -m migrations.runner`, which creates the tables.
 4. On `worker` and `agent`, set `GATEWAY_URL=http://gateway.railway.internal:8000`. On `agent`, also set `AGENT_API_KEY`.
 5. Open `/healthz` on the public address. Both `postgres` and `redis` should be `ok`.
 
