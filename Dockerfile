@@ -18,6 +18,10 @@ COPY worker ./worker
 COPY agent ./agent
 COPY scripts ./scripts
 
+# Run without root rights, so a break-in could do less damage.
+RUN useradd --create-home --uid 10001 app
+USER app
+
 ENV HOST=0.0.0.0
 ENV PORT=8000
 
