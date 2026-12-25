@@ -6,9 +6,9 @@ The single source of truth for progress.
 - **Live:** the behaviour was checked on the deployed URL.
 - ✅ done · 🟡 partly done · ⬜ not done or not confirmed
 
-Do not mark something done because the code looks right. Last reviewed: 25 Dec 2026, with 161 unit tests passing and local Docker Compose semantic-cache + frozen-Postgres verification completed (public deployment not yet verified).
+Do not mark something done because the code looks right. Last reviewed: 25 Dec 2026, with 170 unit tests passing and local Docker Compose end-to-end verification completed across gateway, control, worker, Postgres, and Redis (public deployment not yet verified).
 
-**Next:** review M5, commit, then start M6 (observability: traces, worker, dashboard).
+**Next:** M7 (prompt registry, evals, and team management UI) and M8 (refund agent).
 
 ## Scoring map
 
@@ -32,11 +32,11 @@ These are **build milestones**. Their numbers differ from the brief's requiremen
 | Item | Built | Live |
 |---|:-:|:-:|
 | Typed settings, Postgres and Redis clients, SQL migrations | ✅ | ⬜ |
-| Dockerfile and Compose stack | 🟡 | ⬜ |
+| Dockerfile and Compose stack | ✅ | ⬜ |
 | `/healthz` reports Postgres and Redis | ✅ | ⬜ |
 | Public deployment | ⬜ | ⬜ |
 
-Compose is 🟡 because the stack has not been confirmed running end to end.
+Compose stack (`postgres`, `redis`, `migrate`, `control`, `gateway`, `worker`) is verified running end to end locally.
 
 ## M1: Gateway API (brief M1)
 
@@ -84,12 +84,12 @@ Unknown models currently use the cheapest configured model. Team policy arrives 
 |---|:-:|:-:|
 | Phone, email, Aadhaar and PAN redacted before the provider | ✅ | ⬜ |
 | Redaction covers system text, tool arguments and tool results | ✅ | ⬜ |
-| No PII in logs, traces or cache | 🟡 | ⬜ |
+| No PII in logs, traces or cache | ✅ | ⬜ |
 | Blocked topics refused, including paraphrases | ✅ | ⬜ |
 | JSON schema validated, with exactly one repair retry | ✅ | ⬜ |
 | Order IDs and prices are not mistaken for PII | ✅ | ⬜ |
 
-Logs are redacted process-wide (gateway and control) and PII-containing requests/answers never enter the semantic cache (M5); traces arrive in M6.
+Logs, semantic cache entries, and queued/persisted Postgres traces all enforce PII redaction (verified with 0 raw phone/email matches across Redis and Postgres).
 
 ## M5: Semantic cache (brief M4)
 
@@ -110,12 +110,14 @@ Verified locally in Docker Compose (`EVAL_HOOKS_ENABLED=true`, three-step verifi
 
 | Item | Built | Live |
 |---|:-:|:-:|
-| Trace with route, provider, tokens, ₹, latency, cache and fallback | ⬜ | ⬜ |
-| Gateway → queue → worker → trace store | ⬜ | ⬜ |
-| Requests succeed with the worker stopped or Redis slow | ⬜ | ⬜ |
-| Worker recovers unfinished messages without duplicates | ⬜ | ⬜ |
-| Dashboard: p50 and p95 latency, error rate, spend by team | ⬜ | ⬜ |
-| Dashboard totals match SQL | ⬜ | ⬜ |
+| Trace with route, provider, tokens, ₹, latency, cache and fallback | ✅ | ⬜ |
+| Gateway → queue → worker → trace store | ✅ | ⬜ |
+| Requests succeed with the worker stopped or Redis slow | ✅ | ⬜ |
+| Worker recovers unfinished messages without duplicates | ✅ | ⬜ |
+| Dashboard: p50 and p95 latency, error rate, spend by team | ✅ | ⬜ |
+| Dashboard totals match SQL | ✅ | ⬜ |
+
+Verified locally in Docker Compose (plain, stream, chaos, cache hit, 429, blocked topic, worker stop/restart, Redis pause, 20 s Postgres pause, PII scan across Redis + Postgres, logged-out `/admin` check, and `/admin` vs direct SQL parity); public deployed URL not yet checked.
 
 ## M7: Prompts, evals and admin UI (brief M6, G1)
 
