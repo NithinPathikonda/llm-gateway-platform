@@ -22,6 +22,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from gateway.usage import MICRO_INR_PER_INR, format_micro_inr
+from shared.db import db_connection
 from shared.schemas import APIError
 
 logger = logging.getLogger(__name__)
@@ -181,6 +182,145 @@ class BudgetManager:
         ledger.settled_inr = settled_inr
         ledger.settled_tok = settled_tok
 
+    @staticmethod
+    def _raise_if_at_limit(
+        *,
+        used_inr: int,
+        used_tok: int,
+        budget_micro_inr: int,
+        token_budget: int | None,
+        reset_date: str,
+    ) -> None:
+        """Raise 429 when a team has already reached or exceeded its rupee or token limit."""
+        if used_inr >= budget_micro_inr:
+            raise APIError(
+                429,
+                "budget_exceeded",
+                f"Monthly rupee budget exceeded: limit {format_micro_inr(budget_micro_inr)}, "
+                f"used {format_micro_inr(used_inr)}. Resets {reset_date}.",
+            )
+        if token_budget is not None and used_tok >= token_budget:
+            raise APIError(
+                429,
+                "token_budget_exceeded",
+                f"Monthly token budget exceeded: limit {token_budget} tokens, "
+                f"used {used_tok} tokens. Resets {reset_date}.",
+            )
+
+    def _check_local(
+        self,
+        *,
+        team_id: int,
+        yyyymm: str,
+        reset_date: str,
+        budget_micro_inr: int,
+        token_budget: int | None,
+    ) -> None:
+        """Read-only budget check against the in-memory backup ledger. Reserves nothing."""
+        now_ms = self._now_ms()
+        ledger = self._local_ledgers.get((team_id, yyyymm))
+        settled_inr = ledger.settled_inr if ledger is not None else 0
+        settled_tok = ledger.settled_tok if ledger is not None else 0
+        open_inr = (
+            sum(inr for exp, inr, _ in ledger.reservations.values() if exp > now_ms)
+            if ledger is not None
+            else 0
+        )
+        open_tok = (
+            sum(tok for exp, _, tok in ledger.reservations.values() if exp > now_ms)
+            if ledger is not None
+            else 0
+        )
+        self._raise_if_at_limit(
+            used_inr=settled_inr + open_inr,
+            used_tok=settled_tok + open_tok,
+            budget_micro_inr=budget_micro_inr,
+            token_budget=token_budget,
+            reset_date=reset_date,
+        )
+
+    async def check_team_budget(
+        self,
+        *,
+        team_id: int,
+        budget_micro_inr: int,
+        token_budget: int | None,
+        redis_state: dict[str, bool] | None = None,
+    ) -> None:
+        """Read-only pre-check before cache lookup; raises 429 if already at limit.
+
+        Never creates or modifies any reservation so cached hits cost nothing and leave
+        no open reservation in Redis or the local backup ledger.
+        """
+        now_ms = self._now_ms()
+        yyyymm, reset_date, key_ttl_s, start_utc, end_utc = ist_month_info(now_ms)
+        redis_ok = redis_state.get("ok", True) if redis_state is not None else True
+
+        if self._reserve_script is not None and redis_ok:
+            inr_key, tok_key, res_key = self._team_keys(team_id, yyyymm)
+            for attempt in range(2):
+                try:
+                    async with asyncio.timeout(REDIS_OP_TIMEOUT_S):
+                        raw_inr, raw_tok = await self._redis.mget([inr_key, tok_key])
+                        raw_res = await self._redis.hgetall(res_key)
+                except Exception as exc:  # noqa: BLE001 - fall back to local backup ledger
+                    if redis_state is not None:
+                        redis_state["ok"] = False
+                    logger.warning(
+                        "Budget pre-check Redis failed (%s); using local backup",
+                        type(exc).__name__,
+                    )
+                    break
+
+                if raw_inr is None:
+                    if attempt == 0:
+                        rebuilt = await self._rebuild_month_from_traces(
+                            team_id=team_id,
+                            yyyymm=yyyymm,
+                            key_ttl_s=key_ttl_s,
+                            start_utc=start_utc,
+                            end_utc=end_utc,
+                        )
+                        if rebuilt:
+                            continue
+                    break
+
+                settled_inr = int(raw_inr or 0)
+                settled_tok = int(raw_tok or 0)
+                open_inr = 0
+                open_tok = 0
+                if isinstance(raw_res, dict):
+                    for raw_val in raw_res.values():
+                        val = raw_val.decode() if isinstance(raw_val, bytes) else str(raw_val)
+                        parts = val.split(":")
+                        if len(parts) != 3:
+                            continue
+                        try:
+                            exp_ms, r_inr, r_tok = int(parts[0]), int(parts[1]), int(parts[2])
+                        except ValueError:
+                            continue
+                        if exp_ms > now_ms:
+                            open_inr += r_inr
+                            open_tok += r_tok
+
+                self._sync_local_settled(team_id, yyyymm, settled_inr, settled_tok)
+                self._raise_if_at_limit(
+                    used_inr=settled_inr + open_inr,
+                    used_tok=settled_tok + open_tok,
+                    budget_micro_inr=budget_micro_inr,
+                    token_budget=token_budget,
+                    reset_date=reset_date,
+                )
+                return
+
+        self._check_local(
+            team_id=team_id,
+            yyyymm=yyyymm,
+            reset_date=reset_date,
+            budget_micro_inr=budget_micro_inr,
+            token_budget=token_budget,
+        )
+
     def _reserve_local(
         self,
         *,
@@ -259,20 +399,19 @@ class BudgetManager:
         total_inr = 0
         total_tok = 0
         try:
-            async with asyncio.timeout(DB_REBUILD_TIMEOUT_S):
-                async with self._db_pool.acquire() as conn:
-                    row = await conn.fetchrow(
-                        """
-                        SELECT
-                            COALESCE(SUM(cost_micro_inr), 0) AS total_inr,
-                            COALESCE(SUM(input_tokens + output_tokens), 0) AS total_tok
-                        FROM traces
-                        WHERE team_id = $1 AND ts >= $2 AND ts < $3
-                        """,
-                        team_id,
-                        start_utc,
-                        end_utc,
-                    )
+            async with db_connection(self._db_pool, DB_REBUILD_TIMEOUT_S) as conn:
+                row = await conn.fetchrow(
+                    """
+                    SELECT
+                        COALESCE(SUM(cost_micro_inr), 0) AS total_inr,
+                        COALESCE(SUM(input_tokens + output_tokens), 0) AS total_tok
+                    FROM traces
+                    WHERE team_id = $1 AND ts >= $2 AND ts < $3
+                    """,
+                    team_id,
+                    start_utc,
+                    end_utc,
+                )
             if row is not None and "total_inr" in row and "total_tok" in row:
                 total_inr = int(row["total_inr"] or 0)
                 total_tok = int(row["total_tok"] or 0)
