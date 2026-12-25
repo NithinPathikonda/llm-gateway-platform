@@ -49,6 +49,10 @@ class Settings(BaseSettings):
 
     eval_hooks_enabled: bool = False
 
+    admin_password: SecretStr | None = None
+    judge_password: SecretStr | None = None
+    session_secret: SecretStr | None = None
+
     def configured_providers(self) -> list[str]:
         """Return the names of the providers that have an API key."""
         providers: list[str] = []
@@ -86,11 +90,14 @@ class Settings(BaseSettings):
         "groq_api_key",
         "anthropic_api_key",
         "openrouter_api_key",
+        "admin_password",
+        "judge_password",
+        "session_secret",
         mode="before",
     )
     @classmethod
     def _empty_str_to_none_secret(cls, value: object) -> object:
-        """Treat a blank API key as not set, so that provider is disabled."""
+        """Treat a blank secret as not set, disabling that provider or login role."""
         if isinstance(value, str) and value.strip() == "":
             return None
         return value

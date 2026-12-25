@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block title %}Trace {{ trace_id }} · Tomato AI Control{% endblock %}
+{% block content %}
+<div class="header-row">
+  <h1>Trace <span class="mono">{{ trace_id }}</span></h1>
+  <a href="/admin/traces" class="btn">← Back to traces</a>
+</div>
+
+{% if db_error %}
+<div class="alert">Database error: {{ db_error }}</div>
+{% elif not trace %}
+<div class="alert">Trace <code>{{ trace_id }}</code> was not found.</div>
+{% else %}
+<div class="card">
+  <h2>Fields</h2>
+  <div class="table-wrap">
+    <table>
+      <tbody>
+        <tr><th>id</th><td class="mono">{{ trace.id }}</td></tr>
+        <tr><th>ts</th><td>{{ trace.ts | ist }} <span class="mono" style="color:var(--muted);">({{ trace.ts }})</span></td></tr>
+        <tr><th>team_id</th><td>{{ trace.team_id if trace.team_id is not none else 'null' }} ({{ trace.team_name }})</td></tr>
+        <tr><th>key_id</th><td class="mono">{{ trace.key_id if trace.key_id is not none else 'null' }}</td></tr>
+        <tr>
+          <th>trace_group</th>
+          <td class="mono">
+            {% if trace.trace_group %}
+            <a href="/admin/traces?trace_group={{ trace.trace_group | urlencode }}">{{ trace.trace_group }}</a>
+            {% else %}null{% endif %}
+          </td>
+        </tr>
+        <tr><th>route</th><td class="mono">{{ trace.route if trace.route is not none else 'null' }}</td></tr>
+        <tr><th>policy</th><td class="mono">{{ trace.policy if trace.policy is not none else 'null' }}</td></tr>
+        <tr><th>requested_model</th><td class="mono">{{ trace.requested_model if trace.requested_model is not none else 'null' }}</td></tr>
+        <tr><th>provider</th><td class="mono">{{ trace.provider if trace.provider is not none else 'null' }}</td></tr>
+        <tr><th>model</th><td class="mono">{{ trace.model if trace.model is not none else 'null' }}</td></tr>
+        <tr><th>prompt_name</th><td class="mono">{{ trace.prompt_name if trace.prompt_name is not none else 'null' }}</td></tr>
+        <tr><th>prompt_version</th><td class="mono">{{ trace.prompt_version if trace.prompt_version is not none else 'null' }}</td></tr>
+        <tr><th>status</th><td class="mono">{{ trace.status }}</td></tr>
+        <tr><th>error_code</th><td class="mono">{{ trace.error_code if trace.error_code is not none else 'null' }}</td></tr>
+        <tr><th>input_tokens</th><td class="mono">{{ trace.input_tokens }}</td></tr>
+        <tr><th>output_tokens</th><td class="mono">{{ trace.output_tokens }}</td></tr>
+        <tr><th>usage_estimated</th><td class="mono">{{ 'true' if trace.usage_estimated else 'false' }}</td></tr>
+        <tr><th>cost_micro_inr</th><td class="mono">{{ trace.cost_micro_inr | inr }} ({{ trace.cost_micro_inr }} micro-INR)</td></tr>
+        <tr><th>latency_ms</th><td class="mono">{{ trace.latency_ms }} ms</td></tr>
+        <tr><th>ttft_ms</th><td class="mono">{{ (trace.ttft_ms ~ ' ms') if trace.ttft_ms is not none else 'null' }}</td></tr>
+        <tr><th>overhead_ms</th><td class="mono">{{ trace.overhead_ms }} ms</td></tr>
+        <tr><th>cache_status</th><td class="mono">{{ trace.cache_status }}</td></tr>
+        <tr><th>fallback</th><td class="mono">{{ 'true' if trace.fallback else 'false' }}</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Attempts</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Provider</th>
+          <th>Model</th>
+          <th>Outcome</th>
+          <th class="num">Duration</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for a in attempts %}
+        <tr>
+          <td class="mono">{{ loop.index }}</td>
+          <td class="mono">{{ a.provider }}</td>
+          <td class="mono">{{ a.model }}</td>
+          <td class="mono">{{ a.outcome }}</td>
+          <td class="num mono">{{ a.ms }} ms</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" style="color:var(--muted);">No upstream provider attempts recorded.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Redacted Request</h2>
+  {% if pretty_request is not none %}
+  <pre>{{ pretty_request }}</pre>
+  {% else %}
+  <p style="margin:0;color:var(--muted);">null (request failed before PII redaction)</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>Redacted Response</h2>
+  {% if trace.redacted_response is not none %}
+  <pre>{{ trace.redacted_response }}</pre>
+  {% else %}
+  <p style="margin:0;color:var(--muted);">null</p>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}
