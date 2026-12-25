@@ -29,6 +29,7 @@ from referencing.jsonschema import DRAFT202012
 
 from gateway.execution import CallContext, CollectedCallResult, ProviderCall, TeamHold
 from gateway.providers.base import StreamChunk, Usage
+from gateway.traces import trace_replayed_sse_stream
 from shared.schemas import APIError
 
 SETTLE_WAIT_S = 0.25
@@ -482,8 +483,18 @@ async def run_schema_completion(
             budget cannot cover a repair, or 503 if no provider answers.
     """
     result = await ProviderCall(ctx, request, hold, stream=stream, json_mode=True).run()
+    if ctx.recorder is not None:
+        ctx.recorder.set_winner(
+            provider=result.provider, model=result.model, fallback=result.fallback
+        )
     if result.disconnected:
-        return Response(status_code=499)
+        if ctx.recorder is not None:
+            ctx.recorder.finish(
+                status=499,
+                error_code="client_disconnected",
+                response_text=result.output_text or None,
+            )
+        return Response(status_code=499, headers={"X-Tomato-Trace-Id": ctx.trace_id})
     usage = result.usage
     clean_json, problem = _check_answer(result, spec)
 
@@ -501,11 +512,23 @@ async def run_schema_completion(
         result = await ProviderCall(
             ctx, repair_request, repair_hold, stream=stream, json_mode=True
         ).run()
+        if ctx.recorder is not None:
+            ctx.recorder.set_winner(
+                provider=result.provider, model=result.model, fallback=result.fallback
+            )
         if result.disconnected:
-            return Response(status_code=499)
+            if ctx.recorder is not None:
+                ctx.recorder.finish(
+                    status=499,
+                    error_code="client_disconnected",
+                    response_text=result.output_text or None,
+                )
+            return Response(status_code=499, headers={"X-Tomato-Trace-Id": ctx.trace_id})
         usage = combine_usage(usage, result.usage)
         clean_json, problem = _check_answer(result, spec)
         if problem is not None:
+            if ctx.recorder is not None:
+                ctx.recorder.set_response_text(result.failed_generation or result.output_text or None)
             raise APIError(
                 422,
                 "schema_validation_failed",
@@ -514,6 +537,9 @@ async def run_schema_completion(
             )
 
     headers = ctx.headers(result.provider, result.model, fallback=result.fallback)
+    final_text = clean_json
+    if final_text is None and result.tool_calls:
+        final_text = json.dumps(result.tool_calls, ensure_ascii=False)
     if on_valid_answer is not None and clean_json is not None:
         ctx.spawn(
             on_valid_answer(
@@ -527,6 +553,8 @@ async def run_schema_completion(
         )
     if not stream:
         payload = _plain_payload(result, clean_json, usage, repaired=repaired)
+        if ctx.recorder is not None:
+            ctx.recorder.finish(status=200, response_text=final_text)
         return JSONResponse(status_code=200, content=payload, headers=headers)
     if clean_json is None:
         events = replay_buffered_chunks_as_sse(
@@ -536,6 +564,12 @@ async def run_schema_completion(
         events = replay_json_as_sse(
             content=clean_json, model_id=result.model, usage=usage, include_usage=include_usage
         )
+    traced_events = trace_replayed_sse_stream(
+        events,
+        recorder=ctx.recorder,
+        raw_request=ctx.raw_request,
+        response_text=final_text,
+    )
     return StreamingResponse(
-        events, status_code=200, media_type="text/event-stream", headers=headers
+        traced_events, status_code=200, media_type="text/event-stream", headers=headers
     )

@@ -1,0 +1,185 @@
+{% extends "base.html" %}
+{% block title %}Dashboard · Tomato AI Control{% endblock %}
+{% block content %}
+<div class="header-row">
+  <div>
+    <h1>Observability Dashboard</h1>
+    <div style="font-size:0.84rem;color:var(--muted);">
+      {{ range_label }} ({{ start_utc | ist }} → {{ end_utc | ist }})
+    </div>
+  </div>
+  <div style="display:flex;flex-wrap:wrap;gap:0.4rem;align-items:center;">
+    {% for key, label in time_ranges.items() %}
+    <a href="/admin?range={{ key }}" class="btn {% if key == range_key %}btn-active{% endif %}">{{ label }}</a>
+    {% endfor %}
+    <a href="/admin?range={{ range_key }}" class="btn btn-primary">Refresh</a>
+  </div>
+</div>
+
+{% if db_error %}
+<div class="alert">Database error: {{ db_error }}</div>
+{% endif %}
+{% if redis_error %}
+<div class="alert">Redis error: {{ redis_error }}</div>
+{% endif %}
+
+<div class="grid">
+  <div class="card metric-card">
+    <div class="metric-label">Requests</div>
+    <div class="metric-value">{{ summary.total_requests }}</div>
+    <div class="metric-sub">
+      {{ summary.ok_requests }} ok · {{ summary.rejected_4xx }} rejected (4xx) · {{ summary.disconnected_499 }} disconnected (499)
+    </div>
+  </div>
+
+  <div class="card metric-card">
+    <div class="metric-label">Latency (p50 / p95)</div>
+    <div class="metric-value">{{ summary.p50_latency_ms | ms }} / {{ summary.p95_latency_ms | ms }}</div>
+    <div class="metric-sub">Successful (2xx) requests only</div>
+  </div>
+
+  <div class="card metric-card">
+    <div class="metric-label">Error Rate</div>
+    <div class="metric-value">{{ summary.error_rate | pct }}</div>
+    <div class="metric-sub">
+      {{ summary.error_5xx }} errors (5xx) / {{ summary.non_499_requests }} non-499 requests
+    </div>
+  </div>
+
+  <div class="card metric-card">
+    <div class="metric-label">Cache Hit Rate</div>
+    <div class="metric-value">{{ summary.cache_hit_rate | pct }}</div>
+    <div class="metric-sub">
+      {{ summary.cache_hits }} hits · {{ summary.cache_misses }} misses · {{ summary.cache_bypasses }} bypasses
+    </div>
+  </div>
+
+  <div class="card metric-card">
+    <div class="metric-label">Total Spend</div>
+    <div class="metric-value">{{ summary.total_spend_micro_inr | inr }}</div>
+    <div class="metric-sub">{{ summary.total_spend_micro_inr }} micro-INR</div>
+  </div>
+
+  <div class="card metric-card">
+    <div class="metric-label">Trace Pipeline</div>
+    <div class="metric-value">{{ dropped_traces }} / {{ skipped_traces }}</div>
+    <div class="metric-sub">Dropped (queue full) / Skipped (bad row)</div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Spend by Team</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Team</th>
+          <th class="num">Requests</th>
+          <th class="num">Input Tokens</th>
+          <th class="num">Output Tokens</th>
+          <th class="num">Spend</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in team_rows %}
+        <tr>
+          <td>
+            {% if row.team_id %}
+            <a href="/admin/traces?team_id={{ row.team_id }}">{{ row.team_name }}</a>
+            <span class="mono" style="color:var(--muted);">(#{{ row.team_id }})</span>
+            {% else %}
+            {{ row.team_name }}
+            {% endif %}
+          </td>
+          <td class="num">{{ row.requests }}</td>
+          <td class="num">{{ row.input_tokens }}</td>
+          <td class="num">{{ row.output_tokens }}</td>
+          <td class="num mono">{{ row.spend_micro_inr | inr }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" style="color:var(--muted);">No traces recorded in this time window.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Requests and Latency by Model</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Provider</th>
+          <th>Model</th>
+          <th class="num">Requests</th>
+          <th class="num">2xx OK</th>
+          <th class="num">5xx Errors</th>
+          <th class="num">p50 Latency</th>
+          <th class="num">p95 Latency</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in model_rows %}
+        <tr>
+          <td class="mono">{{ row.provider }}</td>
+          <td class="mono">{{ row.model }}</td>
+          <td class="num">{{ row.requests }}</td>
+          <td class="num">{{ row.ok_requests }}</td>
+          <td class="num">{{ row.errors_5xx }}</td>
+          <td class="num">{{ row.p50_latency_ms | ms }}</td>
+          <td class="num">{{ row.p95_latency_ms | ms }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" style="color:var(--muted);">No model calls recorded in this time window.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Circuit Breaker State (Live)</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Provider</th>
+          <th>Model</th>
+          <th>State</th>
+          <th>Detail</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for b in breakers %}
+        <tr>
+          <td class="mono">{{ b.provider }}</td>
+          <td class="mono">{{ b.model }}</td>
+          <td>
+            {% if b.state == 'closed' %}
+            <span class="badge badge-ok">closed</span>
+            {% elif b.state == 'half_open' %}
+            <span class="badge badge-warn">half_open</span>
+            {% elif b.state == 'open' %}
+            <span class="badge badge-err">open</span>
+            {% else %}
+            <span class="badge badge-neutral">{{ b.state }}</span>
+            {% endif %}
+          </td>
+          <td>{{ b.detail }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="defs">
+  <strong>Metric definitions</strong>
+  <ul>
+    <li><strong>Error rate:</strong> requests with <code>status &gt;= 500</code> divided by all requests excluding client disconnects (<code>status != 499</code>). Client <code>4xx</code> responses (excluding <code>499</code>) are shown separately as <strong>rejected</strong>.</li>
+    <li><strong>Latency p50 / p95:</strong> Postgres <code>percentile_cont(0.50)</code> and <code>percentile_cont(0.95)</code> over successful requests (<code>200..299</code>) only, measured from request start to last response byte.</li>
+    <li><strong>Cache hit rate:</strong> <code>hits / (hits + misses)</code> within the selected time window (<code>BYPASS</code> requests excluded).</li>
+  </ul>
+</div>
+{% endblock %}

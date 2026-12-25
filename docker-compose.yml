@@ -50,6 +50,9 @@ services:
       HOST: 0.0.0.0
       PORT: 8001
       EVAL_HOOKS_ENABLED: ${EVAL_HOOKS_ENABLED:-false}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      JUDGE_PASSWORD: ${JUDGE_PASSWORD:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
     ports:
       - "8001:8001"
     depends_on:
@@ -81,6 +84,24 @@ services:
         condition: service_healthy
       control:
         condition: service_started
+
+  worker:
+    build: .
+    command: ["uv", "run", "--no-sync", "python", "-m", "worker.main"]
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://tomato:tomato@postgres:5432/tomato
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
 
 volumes:
   postgres_data:

@@ -247,13 +247,17 @@ class StreamMeter:
             call["name"] = str(function.get("name") or call["name"])
             call["arguments"] += str(function.get("arguments") or "")
 
-    def total(self, request: dict[str, Any], *, truncated: bool) -> Usage:
-        """Return the usage to charge. ``truncated`` means the stream did not finish."""
-        usage, _ = resolve_usage(
+    def total_with_flag(self, request: dict[str, Any], *, truncated: bool) -> tuple[Usage, bool]:
+        """Return ``(usage, usage_estimated)`` for charging and tracing."""
+        return resolve_usage(
             self._reported,
             request_dict=request,
             output_text=self.text,
             output_tool_calls=self.tool_calls,
             truncated=truncated,
         )
+
+    def total(self, request: dict[str, Any], *, truncated: bool) -> Usage:
+        """Return the usage to charge. ``truncated`` means the stream did not finish."""
+        usage, _ = self.total_with_flag(request, truncated=truncated)
         return usage

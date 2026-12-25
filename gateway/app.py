@@ -6,6 +6,7 @@ Routes:
     GET  /v1/cache/stats       Returns per-team semantic cache hit/miss/bypass statistics.
     POST /v1/chat/completions  OpenAI-compatible chat, plain or streaming.
     *    /api/{path}           Forwarded to the internal control service.
+    *    /admin, /admin/{path} Forwarded to the internal control service.
 
 This file only wires things together. The chat logic lives in gateway/pipeline.py.
 """
@@ -13,6 +14,7 @@ This file only wires things together. The chat logic lives in gateway/pipeline.p
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import random
 import time
@@ -22,7 +24,9 @@ from typing import Any
 
 import httpx
 from fastapi import FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 
 from gateway.auth import KeyAuthenticator
 from gateway.breaker import CircuitBreaker
@@ -32,17 +36,59 @@ from gateway.embeddings import EmbeddingClient, build_embedding_client
 from gateway.guardrails.pii import install_pii_logging_filter
 from gateway.limits import RateLimiter
 from gateway.pipeline import build_provider_adapters, handle_chat_completions
-from gateway.providers.base import ProviderAdapter, create_provider_http_client
-from gateway.proxy import proxy_to_control
+from gateway.providers.base import (
+    ProviderAdapter,
+    create_provider_http_client,
+    disable_client_cookies,
+)
+from gateway.proxy import create_control_http_client, proxy_to_control
+from gateway.traces import TraceExporter, TraceRecorder
 from shared.config import Settings, get_settings
 from shared.db import check_db_health, create_db_pool
 from shared.errors import register_error_handlers
 from shared.models import ModelRegistry, get_model_registry
 from shared.redis import check_redis_health, create_redis_client
-from shared.schemas import ChatCompletionRequest
+from shared.schemas import APIError, ChatCompletionRequest
 
 logger = logging.getLogger(__name__)
 install_pii_logging_filter()
+
+PROXY_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"]
+
+
+def _reject_non_finite_json(constant: str) -> None:
+    """Refuse NaN and Infinity in JSON request bodies."""
+    raise ValueError(f"Non-finite JSON constant not allowed: {constant}")
+
+
+async def _parse_chat_body(request: Request) -> ChatCompletionRequest:
+    """Parse and validate ``ChatCompletionRequest`` after API-key authentication.
+
+    Parsing after authentication guarantees unauthenticated requests return 401 without
+    creating traces, while authenticated callers sending malformed bodies receive 400
+    ``invalid_request`` with ``X-Tomato-Trace-Id`` and a recorded trace.
+    """
+    raw = await request.body()
+    if not raw or not raw.strip():
+        raise APIError(400, "invalid_request", "Request body must be a JSON object.")
+
+    try:
+        parsed = json.loads(raw, parse_constant=_reject_non_finite_json)
+    except (ValueError, RecursionError) as exc:  # RecursionError: nested far too deeply
+        raise APIError(400, "invalid_request", "Request body must be valid JSON.") from exc
+
+    if not isinstance(parsed, dict):
+        raise APIError(400, "invalid_request", "Request body must be a JSON object.")
+
+    try:
+        return ChatCompletionRequest.model_validate(parsed)
+    except ValidationError as exc:
+        errors = exc.errors()
+        first = errors[0] if errors else {}
+        loc = first.get("loc") or ()
+        param = ".".join(str(part) for part in loc if part != "body") or None
+        msg = str(first.get("msg") or "Invalid request payload.")
+        raise APIError(400, "invalid_request", msg, param=param) from exc
 
 
 def create_app(
@@ -50,6 +96,7 @@ def create_app(
     db_pool: Any = None,
     redis_client: Any = None,
     http_client: httpx.AsyncClient | None = None,
+    control_http_client: httpx.AsyncClient | None = None,
     providers: dict[str, ProviderAdapter] | None = None,
     model_registry: ModelRegistry | None = None,
     breaker: CircuitBreaker | None = None,
@@ -57,6 +104,7 @@ def create_app(
     budget_manager: BudgetManager | None = None,
     embedding_client: EmbeddingClient | None = None,
     semantic_cache: SemanticCache | None = None,
+    trace_exporter: TraceExporter | None = None,
     sleep_fn: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     rng_fn: Callable[[], float] = random.random,
 ) -> FastAPI:
@@ -74,22 +122,34 @@ def create_app(
     owns_db = db_pool is None
     owns_redis = redis_client is None
     owns_http = http_client is None
+    owns_control_http = control_http_client is None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         """Open shared resources before the first request and close them on shutdown.
 
-        A Postgres or Redis failure here is logged but does not stop startup, so the
-        service can still answer /healthz and report what is wrong. Any in-flight
-        background tasks (breaker, TTFT, and budget settlement writes) are drained
-        before closing Redis.
+        Shutdown order:
+            1. Drain in-flight background tasks (breaker, TTFT, cache, settlements).
+            2. Flush the trace queue to Redis for at most 5 seconds.
+            3. Close owned HTTP clients, Postgres pool, and finally Redis.
         """
         app.state.settings = cfg
         app.state.registry = registry
         app.state.authenticator = KeyAuthenticator()
         app.state.db_pool = db_pool
         app.state.redis = redis_client
-        app.state.http_client = http_client or create_provider_http_client()
+        app.state.http_client = disable_client_cookies(
+            http_client if http_client is not None else create_provider_http_client()
+        )
+        if control_http_client is not None:
+            app.state.control_http_client = disable_client_cookies(control_http_client)
+        elif http_client is not None:
+            # Separate client (own cookie-free jar) reusing the test's custom transport.
+            app.state.control_http_client = create_control_http_client(
+                transport=http_client._transport  # noqa: SLF001
+            )
+        else:
+            app.state.control_http_client = create_control_http_client()
         app.state.background_tasks = set()
 
         if owns_db:
@@ -144,12 +204,23 @@ def create_app(
                 embedding_model_name=default_emb_model,
             )
         )
+        app.state.trace_exporter = (
+            trace_exporter
+            if trace_exporter is not None
+            else TraceExporter(app.state.redis)
+        )
+        if trace_exporter is not None and trace_exporter._redis is None and app.state.redis is not None:  # noqa: SLF001
+            trace_exporter.set_redis(app.state.redis)
+        app.state.trace_exporter.start()
 
         try:
             yield
         finally:
             if app.state.background_tasks:
                 await asyncio.gather(*list(app.state.background_tasks), return_exceptions=True)
+            await app.state.trace_exporter.shutdown(timeout_s=5.0)
+            if owns_control_http and app.state.control_http_client is not None:
+                await app.state.control_http_client.aclose()
             if owns_http and app.state.http_client is not None:
                 await app.state.http_client.aclose()
             if owns_db and app.state.db_pool is not None:
@@ -222,11 +293,8 @@ def create_app(
         return JSONResponse(status_code=200, content=stats)
 
     @app.post("/v1/chat/completions")
-    async def chat_completions(
-        request: Request,
-        body: ChatCompletionRequest,
-    ) -> Response:
-        """Authenticate the caller, then hand the request to the chat pipeline."""
+    async def chat_completions(request: Request) -> Response:
+        """Authenticate the caller, create one trace recorder, and run the chat pipeline."""
         # Start timing before auth so X-Tomato-Overhead-Ms captures gateway work only.
         request_start = time.perf_counter()
         redis_state = {"ok": True}
@@ -236,37 +304,75 @@ def create_app(
             db_pool=app.state.db_pool,
             redis_state=redis_state,
         )
-        return await handle_chat_completions(
-            raw_request=request,
-            body=body,
-            auth_ctx=auth_ctx,
-            registry=app.state.registry,
-            adapters=app.state.providers,
-            redis_client=app.state.redis,
-            db_pool=app.state.db_pool,
-            breaker=app.state.breaker,
-            rate_limiter=app.state.rate_limiter,
-            budget_manager=app.state.budget_manager,
-            semantic_cache=app.state.semantic_cache,
-            usd_inr=cfg.usd_inr,
-            request_start=request_start,
-            redis_state=redis_state,
-            background_tasks=app.state.background_tasks,
-            sleep_fn=sleep_fn,
-            rng_fn=rng_fn,
-        )
 
-    @app.api_route(
-        "/api/{path:path}",
-        methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
-    )
+        recorder = TraceRecorder(
+            auth_ctx=auth_ctx,
+            exporter=app.state.trace_exporter,
+            request_start=request_start,
+            raw_trace_group=request.headers.get("x-tomato-trace-group"),
+        )
+        request.state.trace_id = recorder.trace_id
+
+        try:
+            body = await _parse_chat_body(request)
+            return await handle_chat_completions(
+                raw_request=request,
+                body=body,
+                auth_ctx=auth_ctx,
+                registry=app.state.registry,
+                adapters=app.state.providers,
+                redis_client=app.state.redis,
+                db_pool=app.state.db_pool,
+                breaker=app.state.breaker,
+                rate_limiter=app.state.rate_limiter,
+                budget_manager=app.state.budget_manager,
+                semantic_cache=app.state.semantic_cache,
+                recorder=recorder,
+                usd_inr=cfg.usd_inr,
+                request_start=request_start,
+                redis_state=redis_state,
+                background_tasks=app.state.background_tasks,
+                sleep_fn=sleep_fn,
+                rng_fn=rng_fn,
+            )
+        except APIError as exc:
+            recorder.finish(status=exc.status_code, error_code=exc.code)
+            raise
+        except RequestValidationError:
+            recorder.finish(status=400, error_code="invalid_request")
+            raise
+        except Exception:
+            recorder.finish(status=500, error_code="internal_error")
+            raise
+
+    @app.api_route("/api/{path:path}", methods=PROXY_METHODS)
     async def api_proxy(request: Request, path: str) -> Response:
-        """Forward any /api/* request to the control service, which has no public URL."""
+        """Forward any /api/* request to the control service."""
         return await proxy_to_control(
             request,
-            path,
+            f"/api/{path}",
             control_url=cfg.control_url,
-            http_client=app.state.http_client,
+            http_client=app.state.control_http_client,
+        )
+
+    @app.api_route("/admin", methods=PROXY_METHODS)
+    async def admin_root_proxy(request: Request) -> Response:
+        """Forward /admin to the internal control service."""
+        return await proxy_to_control(
+            request,
+            "/admin",
+            control_url=cfg.control_url,
+            http_client=app.state.control_http_client,
+        )
+
+    @app.api_route("/admin/{path:path}", methods=PROXY_METHODS)
+    async def admin_subpath_proxy(request: Request, path: str) -> Response:
+        """Forward any /admin/* request to the internal control service."""
+        return await proxy_to_control(
+            request,
+            f"/admin/{path}",
+            control_url=cfg.control_url,
+            http_client=app.state.control_http_client,
         )
 
     return app
