@@ -1,0 +1,15 @@
+# Never index secrets, lockfiles, caches, or local agent config
+.env
+.env.*
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.agents/
+.claude/
+.mcp.json
+uv.lock
+AGENTS.md
+CLAUDE.md
+GEMINI.md
