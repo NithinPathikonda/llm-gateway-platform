@@ -1122,6 +1122,48 @@ async def test_rejected_requests_are_not_cache_misses_and_deep_json_is_400() -> 
     await redis.aclose()
 
 
+@pytest.mark.asyncio
+async def test_answer_with_only_a_tool_call_is_returned_and_traced() -> None:
+    """Real providers send ``content: null`` when the model only calls a tool."""
+    call = {
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "get_order", "arguments": '{"order_id": "TOM-1001"}'},
+    }
+    redis = fakeredis_aio.FakeRedis(decode_responses=True)
+    app = create_app(
+        settings=Settings(),
+        db_pool=FakeAuthAndTraceDB(),
+        redis_client=redis,
+        providers={"gemini": MockProviderAdapter(provider_name="gemini", tool_calls=[call])},
+        trace_exporter=TraceExporter(redis, sleep_fn=_no_sleep),
+        sleep_fn=_no_sleep,
+    )
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+            base_url="http://gateway",
+        ) as client:
+            response = await client.post(
+                "/v1/chat/completions",
+                headers={"Authorization": f"Bearer {TEST_KEY}"},
+                json={
+                    "model": "auto",
+                    "messages": [{"role": "user", "content": "Where is TOM-1001?"}],
+                    "tools": [{"type": "function", "function": {"name": "get_order"}}],
+                },
+            )
+
+    assert response.status_code == 200
+    message = response.json()["choices"][0]["message"]
+    assert message["content"] is None
+    assert message["tool_calls"] == [call]
+    traces = [json.loads(fields["payload"]) for _, fields in await redis.xrange("traces")]
+    assert [trace["status"] for trace in traces] == [200]
+    assert "order_id" in json.dumps(traces[0])  # Only the answer contains this.
+    await redis.aclose()
+
+
 def test_trace_problem_never_raises_into_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
     def broken(*_args: Any, **_kwargs: Any) -> None:
         raise RecursionError
