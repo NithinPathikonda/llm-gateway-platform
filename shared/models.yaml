@@ -1,0 +1,68 @@
+# Starting model definitions (USD per 1M tokens).
+# Confirm model IDs against each provider's live model list and pricing pages before production use.
+
+providers:
+  gemini:
+    protocol: openai_compat
+    base_url: "https://generativelanguage.googleapis.com/v1beta/openai/"
+    api_key_env: "GEMINI_API_KEY"
+  groq:
+    protocol: openai_compat
+    base_url: "https://api.groq.com/openai/v1"
+    api_key_env: "GROQ_API_KEY"
+  anthropic:
+    protocol: anthropic_messages
+    base_url: "https://api.anthropic.com"
+    api_version: "2026-10-21"
+    api_key_env: "ANTHROPIC_API_KEY"
+
+models:
+  - id: "gemini-2.5-flash-lite"
+    provider: "gemini"
+    input_usd_per_1m: 0.10
+    output_usd_per_1m: 0.40
+    quality_rank: 2
+    default_ttft_ms: 450
+    extra_params:
+      reasoning_effort: "none"
+
+  - id: "openai/gpt-oss-20b"
+    provider: "groq"
+    input_usd_per_1m: 0.17
+    output_usd_per_1m: 0.36
+    quality_rank: 1
+    default_ttft_ms: 250
+    extra_params: {}
+
+  - id: "openai/gpt-oss-120b"
+    provider: "groq"
+    input_usd_per_1m: 0.33
+    output_usd_per_1m: 0.71
+    quality_rank: 3
+    default_ttft_ms: 350
+    extra_params: {}
+
+  - id: "claude-haiku-5-5"
+    provider: "anthropic"
+    input_usd_per_1m: 0.10
+    output_usd_per_1m: 0.50
+    quality_rank: 4
+    default_ttft_ms: 500
+    extra_params:
+      thinking:
+        type: "disabled"
+
+  - id: "claude-sonnet-5-6"
+    provider: "anthropic"
+    input_usd_per_1m: 2.00
+    output_usd_per_1m: 10.00
+    quality_rank: 5
+    default_ttft_ms: 900
+    best_only: true
+    extra_params: {}
+
+embeddings:
+  provider: "gemini"
+  model: "gemini-embedding-001"
+  dimensions: 768
+  l2_normalized: true
