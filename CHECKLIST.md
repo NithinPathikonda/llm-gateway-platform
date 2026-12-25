@@ -6,7 +6,7 @@ The single source of truth for progress.
 - **Live:** the behaviour was checked on the deployed URL.
 - ✅ done · 🟡 partly done · ⬜ not done or not confirmed
 
-Do not mark something done because the code looks right. Last reviewed: 25 Dec 2026, with 201 unit tests passing and local Docker Compose end-to-end verification completed across gateway, control, worker, agent, Postgres, and Redis. The public deployment is running on Railway and Neon.
+Do not mark something done because the code looks right. Last reviewed: 25 Dec 2026, with 202 unit tests passing and local Docker Compose end-to-end verification completed across gateway, control, worker, agent, Postgres, and Redis. The public deployment is running on Railway and Neon.
 
 Live address: <https://gateway-production-35172179.up.railway.app>
 
@@ -126,10 +126,10 @@ Verified locally in Docker Compose (plain, stream, chaos, cache hit, 429, blocke
 | Item | Built | Live |
 |---|:-:|:-:|
 | Immutable prompt versions with variables | ✅ | ⬜ |
-| Eval datasets | ✅ | ⬜ |
-| Background run: v1 and v2 on 2 models | ✅ | ⬜ |
-| Report compares accuracy, latency and cost | ✅ | ⬜ |
-| Promotion changes the next request without a deploy | ✅ | ⬜ |
+| Eval datasets | ✅ | ✅ |
+| Background run: v1 and v2 on 2 models | ✅ | 🟡 |
+| Report compares accuracy, latency and cost | ✅ | ✅ |
+| Promotion changes the next request without a deploy | ✅ | ✅ |
 | Fallback off during evals, so results belong to the right model | ✅ | ⬜ |
 | Admin UI for teams, keys, budgets and policies | ✅ | ⬜ |
 
@@ -142,9 +142,9 @@ Verified locally in Docker Compose (plain, stream, chaos, cache hit, 429, blocke
 | Eligible, late, duplicate and high-value refunds handled correctly | ✅ | 🟡 |
 | Refund rules enforced in code, not only in the prompt | ✅ | 🟡 |
 | Agent traces grouped and visible | ✅ | ⬜ |
-| Bonus: MCP server answers "which team spent the most yesterday?" | ✅ | ⬜ |
+| Bonus: MCP server answers "which team spent the most yesterday?" | ✅ | ✅ |
 
-Refund agent verified locally in Docker Compose (`/agent` through gateway proxy, `TOM-1001`..`TOM-1004`, repeat refund rejection, prompt-injection rejection, post-tool Gemini completions, and grouped traces in `/admin/traces`); The MCP server was checked the same way with the official client. The MCP server has not been checked on the public URL yet.
+Refund agent verified locally in Docker Compose (`/agent` through gateway proxy, `TOM-1001`..`TOM-1004`, repeat refund rejection, prompt-injection rejection, post-tool Gemini completions, and grouped traces in `/admin/traces`); The MCP server was checked the same way with the official client. It was then checked on the public URL with the admin token and a team key, and its totals matched the dashboard.
 
 ## M9: Load test and documentation (brief G2)
 
@@ -162,8 +162,8 @@ On the live site, 50 steady users gave a p95 of 18 ms. When all 50 requests arri
 - [ ] All tests pass from a fresh clone
 - [ ] `verify-contract` passes on the live URL for every provider
 - [ ] `EVAL_HOOKS_ENABLED=true` on the submitted deployment
-- [ ] It still works after restarting every service and after sitting idle
-- [ ] Full git history scanned for secrets
+- [x] It still works after redeploying every app service and after 11 idle minutes
+- [x] Full git history scanned for secrets
 - [ ] Repo is public and opens in a private window
 - [ ] Provider credit and spending cap checked
 - [ ] The owner can explain where the hot path ends, how the breaker opens and closes, how wrong cache answers are prevented, and what breaks first at 10x traffic

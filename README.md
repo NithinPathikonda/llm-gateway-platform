@@ -102,7 +102,15 @@ curl http://localhost:8000/v1/chat/completions \
   -d '{"model": "auto", "prompt": {"name": "refund-classifier", "variables": {"message": "My order never arrived"}}}'
 ```
 
-**Run an eval.** Open `/admin/evals` and compare versions 1 and 2 of `refund-classifier` on the `refund-messages` dataset. Both are included. In one real run on 20 questions, version 2 scored 100% on Gemini and 85% on Groq; version 1 scored 40% and 30%.
+**Run an eval.** Open `/admin/evals` and compare versions 1 and 2 of `refund-classifier` on the `refund-messages` dataset. Both are included. Results of our real runs, with 20 questions each:
+
+| Model | Version 1 | Version 2 |
+|---|---:|---:|
+| Gemini 3.5 Flash Lite, local run | 40% | 100% |
+| Gemini 3.5 Flash Lite, live run | 40% | 80% |
+| Groq `gpt-oss-120b`, local run | 30% | 85% |
+
+The same prompt and model scored 100% once and 80% once, because models can answer differently each time. All four live mistakes were orders above ₹1,000 that should go to a person. This is why the refund agent checks that rule in code and does not trust the model with it.
 
 **Ask from an AI client.** Any MCP client that supports Streamable HTTP and custom headers can connect:
 
@@ -139,6 +147,7 @@ Every error has the same shape: `{"error": {"message", "type", "param", "code"}}
 |---|---|
 | 400 | `invalid_request`, `blocked_topic`, `missing_prompt_variable` |
 | 401 | `invalid_api_key` |
+| 413 | `invalid_request` (the request is larger than 4 MB) |
 | 422 | `schema_validation_failed` |
 | 429 | `rate_limit_exceeded`, `budget_exceeded`, `token_budget_exceeded` |
 | 503 | `all_providers_failed`, `service_unavailable` |
@@ -173,7 +182,7 @@ uv sync
 uv run pytest -q
 ```
 
-The 201 tests use fakes, so they need no network, database or keys. Running code outside Docker needs Python 3.15 and [uv](https://docs.astral.sh/uv/).
+The 202 tests use fakes, so they need no network, database or keys. Running code outside Docker needs Python 3.15 and [uv](https://docs.astral.sh/uv/).
 
 These call real providers and use free quota:
 
@@ -194,6 +203,8 @@ Measured on 25 December 2026. The goal is an added delay under 50 ms for 95% of 
 
 - The cache and the fake model are used because free model limits are far too small for a load test.
 - The last test can miss the goal. The gateway runs on one process, so requests that arrive together wait for each other for a moment. None failed. Running more gateway copies would reduce this.
+- Seven normal uncached requests on the live site, sent one at a time, had 21 to 47 ms of added delay.
+- The first uncached request after a quiet period or restart took 110 to 170 ms. Unused database connections close after 60 seconds so that Neon can sleep, and opening a new one probably explains this.
 
 Repeat the first test:
 
