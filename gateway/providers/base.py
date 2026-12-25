@@ -182,6 +182,8 @@ def safe_error_snippet(resp: httpx.Response, api_key: str | None = None) -> str:
     raw = ""
     try:
         body = resp.json()
+        if isinstance(body, list) and body:
+            body = body[0]  # Gemini wraps its error object in a list.
         if isinstance(body, dict):
             err = body.get("error")
             if isinstance(err, dict) and err.get("message"):

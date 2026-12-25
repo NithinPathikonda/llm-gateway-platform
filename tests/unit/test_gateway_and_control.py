@@ -193,7 +193,7 @@ async def test_gateway_chat_completions_routing_headers_schema_and_validation() 
             assert r1.headers["X-Tomato-Trace-Id"].startswith("tr_")
             assert int(r1.headers["X-Tomato-Overhead-Ms"]) >= 0
 
-            # 2. auto / unknown model routes to cheapest configured model (gemini-2.5-flash-lite)
+            # 2. auto / unknown model routes to cheapest configured model (gpt-oss-20b)
             r2 = await client.post(
                 "/v1/chat/completions",
                 headers={**auth_headers, "X-Tomato-Cache": "bypass"},
@@ -220,8 +220,8 @@ async def test_gateway_chat_completions_routing_headers_schema_and_validation() 
                 },
             )
             assert r2.status_code == 200
-            assert r2.headers["X-Tomato-Provider"] == "gemini"
-            assert r2.headers["X-Tomato-Model"] == "gemini-2.5-flash-lite"
+            assert r2.headers["X-Tomato-Provider"] == "groq"
+            assert r2.headers["X-Tomato-Model"] == "openai/gpt-oss-20b"
             assert r2.headers["X-Tomato-Cache"] == "BYPASS"
 
             # 3. Validation error returns 400 invalid_request (NOT FastAPI's 422)
@@ -244,7 +244,7 @@ async def test_gateway_chat_completions_routing_headers_schema_and_validation() 
             r_models = await client.get("/v1/models", headers=auth_headers)
             assert r_models.status_code == 200
             ids = {m["id"] for m in r_models.json()["data"]}
-            assert "gemini-2.5-flash-lite" in ids
+            assert "gemini-3.5-flash-lite" in ids
             assert "claude-haiku-5-5" in ids
 
 
@@ -274,7 +274,7 @@ async def test_stream_error_before_first_chunk_returns_http_503_and_after_return
             resp = await client.post(
                 "/v1/chat/completions",
                 headers=auth_headers,
-                json={"model": "gemini-2.5-flash-lite", "messages": [{"role": "user", "content": "hi"}], "stream": True},
+                json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}], "stream": True},
             )
             assert resp.status_code == 503
             assert resp.json()["error"]["code"] == "all_providers_failed"
@@ -301,7 +301,7 @@ async def test_stream_error_before_first_chunk_returns_http_503_and_after_return
             resp = await client.post(
                 "/v1/chat/completions",
                 headers=auth_headers,
-                json={"model": "gemini-2.5-flash-lite", "messages": [{"role": "user", "content": "hi"}], "stream": True},
+                json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}], "stream": True},
             )
             assert resp.status_code == 200
             assert "first-piece" in resp.text
@@ -475,7 +475,7 @@ async def test_gateway_pipeline_edge_cases_and_control_error_paths() -> None:
             r_known = await client.post(
                 "/v1/chat/completions",
                 headers=auth_headers,
-                json={"model": "gemini-2.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
+                json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
             )
             assert r_known.status_code == 503
             assert r_known.json()["error"]["code"] == "all_providers_failed"
@@ -511,7 +511,7 @@ async def test_gateway_pipeline_edge_cases_and_control_error_paths() -> None:
             r_400 = await client.post(
                 "/v1/chat/completions",
                 headers=auth_headers,
-                json={"model": "gemini-2.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
+                json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
             )
             assert r_400.status_code == 400
             assert r_400.json()["error"]["code"] == "invalid_request"

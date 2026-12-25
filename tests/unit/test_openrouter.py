@@ -33,7 +33,7 @@ async def test_auto_uses_openrouter_only_when_its_key_is_set() -> None:
         model, _ = select_model_and_adapter(
             "auto", registry, build_provider_adapters(without, registry, client)
         )
-        assert model.id == "gemini-2.5-flash-lite"
+        assert model.id == "gemini-3.5-flash-lite"
         assert without.configured_providers() == ["gemini"]
 
         with_key = _settings(gemini_api_key="g", openrouter_api_key=FAKE_KEY)
@@ -41,7 +41,7 @@ async def test_auto_uses_openrouter_only_when_its_key_is_set() -> None:
         model, _ = select_model_and_adapter("auto", registry, adapters)
         assert model.id == "openrouter/free"
         # A model requested by name still goes to its own provider.
-        model, _ = select_model_and_adapter("gemini-2.5-flash-lite", registry, adapters)
+        model, _ = select_model_and_adapter("gemini-3.5-flash-lite", registry, adapters)
         assert model.provider == "gemini"
         assert with_key.configured_providers() == ["gemini", "openrouter"]
 

@@ -36,23 +36,23 @@ async def test_breaker_opens_half_opens_with_one_probe_closes_and_reopens_double
 
     # 6 successes + 4 failures -> still closed (< 5 failures and < 50%)
     for _ in range(6):
-        await breaker.record_success("gemini", "gemini-2.5-flash-lite")
+        await breaker.record_success("gemini", "gemini-3.5-flash-lite")
     for _ in range(4):
-        state, _ = await breaker.record_failure("gemini", "gemini-2.5-flash-lite")
+        state, _ = await breaker.record_failure("gemini", "gemini-3.5-flash-lite")
         assert state == "closed"
 
     # 5th failure out of 11 total (45%) -> still closed
-    state, _ = await breaker.record_failure("gemini", "gemini-2.5-flash-lite")
+    state, _ = await breaker.record_failure("gemini", "gemini-3.5-flash-lite")
     assert state == "closed"
 
     # 6th failure out of 12 total (50% and >= 5) -> opens for 20 s
-    state, open_until = await breaker.record_failure("gemini", "gemini-2.5-flash-lite")
+    state, open_until = await breaker.record_failure("gemini", "gemini-3.5-flash-lite")
     assert state == "open"
     assert open_until == clock.now_ms + 20_000
 
     # While open (before 20 s), check() blocks
     clock.advance_s(10)
-    d_open = await breaker.check("gemini", "gemini-2.5-flash-lite")
+    d_open = await breaker.check("gemini", "gemini-3.5-flash-lite")
     assert d_open.allowed is False
     assert d_open.state == "open"
     assert d_open.open_until_ms == open_until
@@ -60,7 +60,7 @@ async def test_breaker_opens_half_opens_with_one_probe_closes_and_reopens_double
     # Advance past 20 s -> half-open: 5 concurrent checks yield EXACTLY ONE probe
     clock.advance_s(11)
     decisions = await asyncio.gather(
-        *(breaker.check("gemini", "gemini-2.5-flash-lite") for _ in range(5))
+        *(breaker.check("gemini", "gemini-3.5-flash-lite") for _ in range(5))
     )
     probes = [d for d in decisions if d.allowed]
     busy = [d for d in decisions if not d.allowed]
@@ -72,42 +72,42 @@ async def test_breaker_opens_half_opens_with_one_probe_closes_and_reopens_double
 
     # Probe fails -> re-opens with doubled wait (40 s)
     state, open_until_2 = await breaker.record_failure(
-        "gemini", "gemini-2.5-flash-lite", decision=probes[0]
+        "gemini", "gemini-3.5-flash-lite", decision=probes[0]
     )
     assert state == "open"
     assert open_until_2 == clock.now_ms + 40_000
 
     # Advance 40 s -> probe fails again -> doubles to 80 s
     clock.advance_s(40)
-    probe2 = await breaker.check("gemini", "gemini-2.5-flash-lite")
+    probe2 = await breaker.check("gemini", "gemini-3.5-flash-lite")
     assert probe2.is_probe is True
     state, open_until_3 = await breaker.record_failure(
-        "gemini", "gemini-2.5-flash-lite", decision=probe2
+        "gemini", "gemini-3.5-flash-lite", decision=probe2
     )
     assert state == "open"
     assert open_until_3 == clock.now_ms + 80_000
 
     # Advance 80 s -> probe fails again -> capped at 120 s (not 160 s)
     clock.advance_s(80)
-    probe3 = await breaker.check("gemini", "gemini-2.5-flash-lite")
+    probe3 = await breaker.check("gemini", "gemini-3.5-flash-lite")
     assert probe3.is_probe is True
     state, open_until_4 = await breaker.record_failure(
-        "gemini", "gemini-2.5-flash-lite", decision=probe3
+        "gemini", "gemini-3.5-flash-lite", decision=probe3
     )
     assert state == "open"
     assert open_until_4 == clock.now_ms + 120_000
 
     # Advance 120 s -> probe succeeds -> closes cleanly
     clock.advance_s(120)
-    probe4 = await breaker.check("gemini", "gemini-2.5-flash-lite")
+    probe4 = await breaker.check("gemini", "gemini-3.5-flash-lite")
     assert probe4.is_probe is True
     state, until = await breaker.record_success(
-        "gemini", "gemini-2.5-flash-lite", decision=probe4
+        "gemini", "gemini-3.5-flash-lite", decision=probe4
     )
     assert state == "closed"
     assert until == 0
 
-    after = await breaker.check("gemini", "gemini-2.5-flash-lite")
+    after = await breaker.check("gemini", "gemini-3.5-flash-lite")
     assert after.allowed is True
     assert after.state == "closed"
     await redis.aclose()
@@ -157,11 +157,11 @@ async def test_breaker_fails_open_when_redis_is_down() -> None:
             return _boom
 
     breaker = CircuitBreaker(BrokenRedis())
-    decision = await breaker.check("gemini", "gemini-2.5-flash-lite")
+    decision = await breaker.check("gemini", "gemini-3.5-flash-lite")
     assert decision.allowed is True
     assert decision.state == "bypassed"
-    assert await breaker.record_failure("gemini", "gemini-2.5-flash-lite") == ("bypassed", 0)
-    assert await breaker.record_success("gemini", "gemini-2.5-flash-lite") == ("bypassed", 0)
+    assert await breaker.record_failure("gemini", "gemini-3.5-flash-lite") == ("bypassed", 0)
+    assert await breaker.record_success("gemini", "gemini-3.5-flash-lite") == ("bypassed", 0)
 
 
 @pytest.mark.asyncio
@@ -169,8 +169,8 @@ async def test_probe_slower_than_its_lock_can_still_close_the_breaker() -> None:
     redis = fakeredis_aio.FakeRedis(decode_responses=True)
     clock = FakeClock()
     breaker = CircuitBreaker(redis, clock_ms=clock)
-    target = ("gemini", "gemini-2.5-flash-lite")
-    lock = "cb:live:gemini:gemini-2.5-flash-lite:probe"
+    target = ("gemini", "gemini-3.5-flash-lite")
+    lock = "cb:live:gemini:gemini-3.5-flash-lite:probe"
 
     async def open_then_probe():
         await redis.flushall()

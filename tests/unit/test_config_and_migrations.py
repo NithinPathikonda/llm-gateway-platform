@@ -69,7 +69,7 @@ def test_models_yaml_and_registry_selection() -> None:
 
     model_ids = {m["id"] for m in data["models"]}
     assert model_ids == {
-        "gemini-2.5-flash-lite",
+        "gemini-3.5-flash-lite",
         "openai/gpt-oss-20b",
         "openai/gpt-oss-120b",
         "claude-haiku-5-5",
@@ -84,7 +84,9 @@ def test_models_yaml_and_registry_selection() -> None:
     assert registry.get_provider("unknown") is None
     assert registry.cheapest_for_providers(set()) is None
     cheapest_all = registry.cheapest_for_providers({"gemini", "groq", "anthropic"})
-    assert cheapest_all is not None and cheapest_all.id == "gemini-2.5-flash-lite"
+    assert cheapest_all is not None and cheapest_all.id == "claude-haiku-5-5"
+    cheapest_two = registry.cheapest_for_providers({"gemini", "groq"})
+    assert cheapest_two is not None and cheapest_two.id == "openai/gpt-oss-20b"
 
 
 def test_initial_migration_contains_all_required_tables_and_indexes() -> None:

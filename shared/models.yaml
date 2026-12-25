@@ -23,10 +23,10 @@ providers:
     first_token_timeout_s: 30
 
 models:
-  - id: "gemini-2.5-flash-lite"
+  - id: "gemini-3.5-flash-lite"
     provider: "gemini"
-    input_usd_per_1m: 0.10
-    output_usd_per_1m: 0.40
+    input_usd_per_1m: 0.30
+    output_usd_per_1m: 2.50
     quality_rank: 2
     default_ttft_ms: 450
     extra_params:

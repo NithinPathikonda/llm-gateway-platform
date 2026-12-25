@@ -26,7 +26,7 @@ TEST_KEY = "tom_review_test_key_123"
 TEST_KEY_HASH = hash_api_key(TEST_KEY)
 
 GEMINI_MODEL = ModelConfig(
-    id="gemini-2.5-flash-lite",
+    id="gemini-3.5-flash-lite",
     provider="gemini",
     input_usd_per_1m=0.10,
     output_usd_per_1m=0.40,
@@ -189,7 +189,7 @@ async def test_bug1_gateway_truncated_stream_sends_sse_error_and_no_done() -> No
             resp = await client.post(
                 "/v1/chat/completions",
                 headers={"Authorization": f"Bearer {TEST_KEY}"},
-                json={"model": "gemini-2.5-flash-lite", "messages": [{"role": "user", "content": "hi"}], "stream": True},
+                json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}], "stream": True},
             )
             assert resp.status_code == 200
             assert "Half" in resp.text
@@ -239,7 +239,7 @@ async def test_bug2_role_only_chunk_then_failure_returns_http_503_not_200() -> N
             resp = await client.post(
                 "/v1/chat/completions",
                 headers={"Authorization": f"Bearer {TEST_KEY}"},
-                json={"model": "gemini-2.5-flash-lite", "messages": [{"role": "user", "content": "hi"}], "stream": True},
+                json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}], "stream": True},
             )
             assert resp.status_code == 503
             assert resp.json()["error"]["code"] == "all_providers_failed"
@@ -320,7 +320,7 @@ async def test_bug3_overhead_excludes_provider_wait_for_plain_and_streaming() ->
             r_plain = await client.post(
                 "/v1/chat/completions",
                 headers=headers,
-                json={"model": "gemini-2.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
+                json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
             )
             assert r_plain.status_code == 200
             assert int(r_plain.headers["X-Tomato-Overhead-Ms"]) < 100
@@ -328,7 +328,7 @@ async def test_bug3_overhead_excludes_provider_wait_for_plain_and_streaming() ->
             r_stream = await client.post(
                 "/v1/chat/completions",
                 headers=headers,
-                json={"model": "gemini-2.5-flash-lite", "messages": [{"role": "user", "content": "hi"}], "stream": True},
+                json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}], "stream": True},
             )
             assert r_stream.status_code == 200
             assert int(r_stream.headers["X-Tomato-Overhead-Ms"]) < 100
