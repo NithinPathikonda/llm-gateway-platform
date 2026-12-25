@@ -1,4 +1,4 @@
--- 004_prompts_and_evals.sql
+-- 003_prompts_and_evals.sql
 -- Keys for eval runs, team ownership, one eval run at a time, and a demo prompt with test data.
 
 -- A pinned key answers only with the requested model and never falls back. Eval runs use
