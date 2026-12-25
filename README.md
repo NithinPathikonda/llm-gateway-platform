@@ -2,7 +2,7 @@
 
 One API for calling many LLM providers. Apps send OpenAI-style requests to this gateway, and it authenticates them, chooses a model, calls Gemini, Groq, Anthropic or OpenRouter, and returns the answer in OpenAI's format.
 
-> **Status: in progress.** The gateway API, routing/fallback, rate limits/budgets, guardrails (PII redaction, blocked topics, JSON schema repair), semantic cache, async request tracing (`gateway` → Redis Stream → `worker` → Postgres), and the `/admin` observability dashboard are built, unit tested (172 passing tests), and verified end-to-end in local Docker Compose; not yet deployed publicly. Prompt registry, evals, and the refund agent are planned. [CHECKLIST.md](CHECKLIST.md) has the exact status.
+> **Status: in progress.** The gateway API, routing/fallback, rate limits/budgets, guardrails (PII redaction, blocked topics, JSON schema repair), semantic cache, async request tracing (`gateway` → Redis Stream → `worker` → Postgres), and the `/admin` observability dashboard are built, unit tested (187 passing tests), and verified end-to-end in local Docker Compose; not yet deployed publicly. The prompt registry, evals, and team management pages are built and were checked locally against real Postgres and Redis, but not yet in Compose. The refund agent is not finished. [CHECKLIST.md](CHECKLIST.md) has the exact status.
 
 ## What works today
 
@@ -16,6 +16,9 @@ One API for calling many LLM providers. Apps send OpenAI-style requests to this 
 - Semantic cache: fast exact-match Redis shortcut plus a three-step semantic pipeline in Postgres `pgvector` (`gemini-embedding-2`, 768 dims, candidate threshold `0.90` -> deterministic word/number/ID/negation/antonym checks -> temperature-0 free-tier LLM equivalence check), strict per-team and `scope_hash` isolation, bypass rules (PII, tools, chaos, `X-Tomato-Cache: bypass`, multi-turn, non-text, English/Hindi time words), cross-mode JSON/SSE replay, refusal/cutoff/PII store guards, background writes with expired-row cleanup, and per-team hit-rate stats at `GET /v1/cache/stats`
 - Asynchronous tracing & worker: one `TraceRecorder` per authenticated chat request (`gateway/traces.py`) queued via `put_nowait` into a bounded 5,000-entry buffer, batched into Redis Stream `traces` (`MAXLEN ~ 10000`), and persisted by `worker/` via consumer group `trace_workers` (`ON CONFLICT (id) DO NOTHING`, `XAUTOCLAIM` crash recovery, deleted-FK fallback, zero idle DB queries so Neon can sleep)
 - Control-plane login & observability dashboard (`/admin`, `/admin/traces`, `/admin/traces/{id}`): `admin` and `judge` logins with stdlib HMAC-SHA256 signed cookies, CSRF protection, proxy-safe per-role login rate limiting, strict CSP (`default-src 'none'`), and parameterised Postgres `percentile_cont` metrics (requests, p50/p95 latency, error rate, spend by team, cache hit rate, per-model stats, live circuit-breaker states, and dropped/skipped trace counts)
+- Prompt registry (`/admin/prompts`): saved templates with `{{variables}}`, versions that never change, a line-by-line diff, and promotion that changes the next request without a deploy
+- Evals (`/admin/evals`): run up to 200 answers in the background across prompt versions and models, then compare accuracy, time and cost. Fallback is off, so every result belongs to the model it names, and missing answers are never counted as wrong
+- Team management (`/admin/teams`): create teams, issue and revoke keys, and change budgets, blocked topics, cache settings and routing. The `judge` login can change only teams it created, within small limits
 - Bounded Postgres checkouts (`db_connection`) across auth, budgets, cache, worker, dashboard, eval hooks, and `/healthz`, plus dedicated cookie-free `httpx` clients for provider and control-proxy calls
 - One consistent JSON error format (returning `X-Tomato-Trace-Id` on all post-auth errors)
 - Test hooks that create a team and an API key
@@ -32,6 +35,8 @@ flowchart LR
     Adapter --> LLM[Gemini, Groq, Anthropic or OpenRouter]
     Redis -->|XREADGROUP traces| Worker[Trace worker]
     Worker -->|batch INSERT| Postgres
+    Redis -->|eval_jobs| Worker
+    Worker -->|eval questions| Gateway
     Gateway -->|cookie-free proxy| Control[Control service]
     Control --> Postgres
     Control --> Redis
@@ -42,7 +47,7 @@ For a chat request:
 1. [gateway/app.py](gateway/app.py) receives the request and [gateway/auth.py](gateway/auth.py) authenticates the Bearer API key.
 2. [gateway/limits.py](gateway/limits.py) enforces per-key RPM rate limits.
 3. [gateway/guardrails/schema.py](gateway/guardrails/schema.py) validates any client JSON schema upfront.
-4. [gateway/guardrails/pii.py](gateway/guardrails/pii.py) redacts PII from the request; everything after this uses only the redacted copy.
+4. If the request names a saved prompt, [gateway/prompts.py](gateway/prompts.py) fills in its variables, so the checks below also see the finished text. [gateway/guardrails/pii.py](gateway/guardrails/pii.py) redacts PII from the request; everything after this uses only the redacted copy.
 5. [gateway/guardrails/topics.py](gateway/guardrails/topics.py) checks blocked topics (English/Hindi keywords, then free-tier classifier with a 1-hour Redis cache).
 6. [gateway/budget.py](gateway/budget.py) runs a read-only budget pre-check (rejecting teams already at their limit even if the answer is cached), then [gateway/cache.py](gateway/cache.py) runs exact-match Redis lookup followed by the three-step semantic check via [gateway/embeddings.py](gateway/embeddings.py) and [gateway/classifier.py](gateway/classifier.py). Hits return immediately (JSON or SSE) at zero team cost.
 7. On a miss or bypass, [gateway/router.py](gateway/router.py) orders candidate models and [gateway/budget.py](gateway/budget.py) reserves team budget before calling upstream.
@@ -57,8 +62,8 @@ For a chat request:
 | [gateway/](gateway/) | Public service: auth, rate limits, budgets, semantic cache, embeddings, trace queue, routing, circuit breakers, chat pipeline, `/api/*` & `/admin*` proxy |
 | [gateway/guardrails/](gateway/guardrails/) | PII redaction, blocked-topic classification, and JSON schema validation/repair |
 | [gateway/providers/](gateway/providers/) | One adapter per provider API style, plus an in-memory mock for tests |
-| [control/](control/) | Internal control plane: `/admin` login, server-rendered observability dashboard, trace explorer, and evaluation hooks |
-| [worker/](worker/) | Background Redis Stream consumer persisting traces to Postgres with `XAUTOCLAIM` recovery |
+| [control/](control/) | Internal control plane: `/admin` login, dashboard, traces, teams, prompts, datasets and evals pages, and evaluation hooks |
+| [worker/](worker/) | Background Redis Stream consumers: one saves traces to Postgres, one runs evals; both recover unfinished work with `XAUTOCLAIM` |
 | [shared/](shared/) | Settings, Postgres/Redis clients, error format, PII text/log filter, Lua scripts, and `models.yaml` |
 | [migrations/](migrations/) | Numbered plain SQL files and their runner |
 | [scripts/](scripts/) | Manual checks that call real providers |
@@ -77,6 +82,18 @@ After checking for an exact normalized question match in Redis (which needs no e
 3. **Final free-model equivalence check (2.0 s cap, at most once per request):** Take only the single best candidate that passed steps 1 and 2, send both questions as JSON data (never as instructions) at `temperature: 0` to a free-tier model with `quality_rank` 2 or higher (the smallest model accepted swapped names such as Diwali/Holi) via [gateway/classifier.py](gateway/classifier.py), and ask whether one answer serves both. Only a clear `YES` returns a `HIT`; `NO`, an unclear reply, a rate limit, a timeout, or having no free model configured safely falls back to a `MISS`.
 
 When a paraphrase is accepted by step 3, it is also saved as an exact match in Redis using the **original** cached answer's remaining TTL, so repeats of that paraphrase return in a few milliseconds without re-embedding or re-checking, and expire together with the original answer. Refusals (English, Hindi, Hinglish), cut-off answers, errors, abandoned streams, tool calls, and answers containing PII are never stored.
+
+## Saved prompts and evals
+
+A request can name a saved prompt instead of sending its text:
+
+```json
+{"model": "auto", "prompt": {"name": "refund-classifier", "variables": {"message": "My order never arrived"}}}
+```
+
+Add `"version": 1` to use a fixed version; without it, the live version is used. Any `messages` are added after the prompt. A missing variable returns 400 `missing_prompt_variable`.
+
+The migrations add a `refund-classifier` prompt with two versions and a 20-question `refund-messages` dataset, so an eval can be started straight away from `/admin/evals`. An answer is correct only if it is exactly the expected word, ignoring case and surrounding punctuation. If a model runs out of free quota, the run ends as `partial` and can be resumed; answers already saved are not asked again.
 
 ## Run it locally
 
@@ -141,6 +158,6 @@ uv run python scripts/check_sdk.py
 2. Create the **gateway** service from this repo's `Dockerfile`, with a public domain.
 3. Create the **control** service from the same `Dockerfile`, without a public domain. Set its start command to `sh -c "uv run --no-sync uvicorn control.app:app --host 0.0.0.0 --port 8001"`.
 4. Create the **worker** service from the same `Dockerfile`, without a public domain. Set its start command to `uv run --no-sync python -m worker.main`.
-5. Set the variables listed in `.env.example` on the services (`SESSION_SECRET`, `ADMIN_PASSWORD`, and `JUDGE_PASSWORD` on `control`). On the gateway, `CONTROL_URL` is `http://control.railway.internal:8001`.
+5. Set the variables listed in `.env.example` on the services (`SESSION_SECRET`, `ADMIN_PASSWORD`, and `JUDGE_PASSWORD` on `control`). On the gateway, `CONTROL_URL` is `http://control.railway.internal:8001`. On the worker, `GATEWAY_URL` is the gateway's address, which evals need.
 6. Run the migrations once against the production database.
 7. Open `/healthz` on the public domain. Both `postgres` and `redis` should be `ok`.
