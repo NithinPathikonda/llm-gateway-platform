@@ -3,6 +3,7 @@
 Routes:
     GET  /healthz              Reports whether Postgres and Redis are reachable.
     GET  /v1/models            Lists the models in shared/models.yaml.
+    GET  /v1/cache/stats       Returns per-team semantic cache hit/miss/bypass statistics.
     POST /v1/chat/completions  OpenAI-compatible chat, plain or streaming.
     *    /api/{path}           Forwarded to the internal control service.
 
@@ -26,6 +27,8 @@ from fastapi.responses import JSONResponse
 from gateway.auth import KeyAuthenticator
 from gateway.breaker import CircuitBreaker
 from gateway.budget import BudgetManager
+from gateway.cache import SemanticCache
+from gateway.embeddings import EmbeddingClient, build_embedding_client
 from gateway.guardrails.pii import install_pii_logging_filter
 from gateway.limits import RateLimiter
 from gateway.pipeline import build_provider_adapters, handle_chat_completions
@@ -52,6 +55,8 @@ def create_app(
     breaker: CircuitBreaker | None = None,
     rate_limiter: RateLimiter | None = None,
     budget_manager: BudgetManager | None = None,
+    embedding_client: EmbeddingClient | None = None,
+    semantic_cache: SemanticCache | None = None,
     sleep_fn: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     rng_fn: Callable[[], float] = random.random,
 ) -> FastAPI:
@@ -121,6 +126,24 @@ def create_app(
             if providers is not None
             else build_provider_adapters(cfg, registry, app.state.http_client)
         )
+        app.state.embedding_client = (
+            embedding_client
+            if embedding_client is not None
+            else build_embedding_client(cfg, registry, app.state.http_client)
+        )
+        default_emb_model = (
+            registry.embeddings.model if registry.embeddings is not None else "gemini-embedding-2"
+        )
+        app.state.semantic_cache = (
+            semantic_cache
+            if semantic_cache is not None
+            else SemanticCache(
+                redis_client=app.state.redis,
+                db_pool=app.state.db_pool,
+                embedding_client=app.state.embedding_client,
+                embedding_model_name=default_emb_model,
+            )
+        )
 
         try:
             yield
@@ -152,6 +175,7 @@ def create_app(
             try:
                 app.state.db_pool = await create_db_pool(cfg)
                 app.state.budget_manager.set_db_pool(app.state.db_pool)
+                app.state.semantic_cache.set_db_pool(app.state.db_pool)
             except Exception:  # noqa: BLE001
                 app.state.db_pool = None
 
@@ -186,6 +210,17 @@ def create_app(
         ]
         return JSONResponse(status_code=200, content={"object": "list", "data": data})
 
+    @app.get("/v1/cache/stats")
+    async def cache_stats(request: Request) -> JSONResponse:
+        """Return semantic cache hits, misses, bypasses, and hit_rate for the caller's team."""
+        auth_ctx = await app.state.authenticator.authenticate(
+            request.headers.get("authorization"),
+            redis_client=app.state.redis,
+            db_pool=app.state.db_pool,
+        )
+        stats = await app.state.semantic_cache.get_stats(auth_ctx.team_id)
+        return JSONResponse(status_code=200, content=stats)
+
     @app.post("/v1/chat/completions")
     async def chat_completions(
         request: Request,
@@ -208,9 +243,11 @@ def create_app(
             registry=app.state.registry,
             adapters=app.state.providers,
             redis_client=app.state.redis,
+            db_pool=app.state.db_pool,
             breaker=app.state.breaker,
             rate_limiter=app.state.rate_limiter,
             budget_manager=app.state.budget_manager,
+            semantic_cache=app.state.semantic_cache,
             usd_inr=cfg.usd_inr,
             request_start=request_start,
             redis_state=redis_state,

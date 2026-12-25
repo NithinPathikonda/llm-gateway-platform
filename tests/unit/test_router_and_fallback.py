@@ -67,7 +67,7 @@ def _team_row(
         "token_budget": None,
         "blocked_topics": [],
         "cache_enabled": True,
-        "cache_threshold": 0.95,
+        "cache_threshold": 0.90,
         "cache_ttl_s": 3600,
         "default_route_id": default_route_id,
         "routes": routes,
@@ -149,7 +149,7 @@ def test_routing_policies_allowed_models_best_only_and_provider_diversity() -> N
         token_budget=None,
         blocked_topics=[],
         cache_enabled=True,
-        cache_threshold=0.95,
+        cache_threshold=0.90,
         cache_ttl_s=3600,
         default_route_id=1,
         routes=routes,
@@ -349,7 +349,7 @@ async def test_fallback_before_content_closes_stream_and_after_content_never_swi
         ) as client:
             resp = await client.post(
                 "/v1/chat/completions",
-                headers={"Authorization": f"Bearer {TEAM_A_KEY}"},
+                headers={"Authorization": f"Bearer {TEAM_A_KEY}", "X-Tomato-Cache": "bypass"},
                 json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}], "stream": True},
             )
             assert resp.status_code == 200

@@ -76,10 +76,14 @@ def test_models_yaml_and_registry_selection() -> None:
         "claude-sonnet-5-6",
         "openrouter/free",
     }
-    assert data["embeddings"]["model"] == "gemini-embedding-001"
+    assert data["embeddings"]["model"] == "gemini-embedding-2"
     assert data["embeddings"]["dimensions"] == 768
+    assert data["embeddings"]["query_prefix"] == "task: sentence similarity | query: "
 
     registry = load_model_registry(models_path)
+    assert registry.embeddings is not None
+    assert registry.embeddings.model == "gemini-embedding-2"
+    assert registry.embeddings.dimensions == 768
     assert registry.get_provider("gemini") is not None
     assert registry.get_provider("unknown") is None
     assert registry.cheapest_for_providers(set()) is None
@@ -91,10 +95,20 @@ def test_models_yaml_and_registry_selection() -> None:
 
 def test_initial_migration_contains_all_required_tables_and_indexes() -> None:
     migrations = discover_migrations()
-    assert [m.name for m in migrations] == ["001_initial_schema.sql"]
+    assert [m.name for m in migrations] == [
+        "001_initial_schema.sql",
+        "002_semantic_cache.sql",
+    ]
 
     sql = migrations[0].read_text(encoding="utf-8")
     assert "CREATE EXTENSION IF NOT EXISTS vector" in sql
+
+    sql_002 = migrations[1].read_text(encoding="utf-8")
+    assert "SET DEFAULT 0.90" in sql_002
+    assert "WHERE cache_threshold = 0.95" in sql_002
+    assert "idx_cache_entries_dedup" in sql_002
+    assert "idx_cache_entries_team_scope_expires" in sql_002
+    assert "idx_cache_entries_team_expires" in sql_002
 
     required_tables = [
         "teams",
@@ -156,7 +170,7 @@ async def test_run_migrations_is_idempotent_and_sets_pooler_cache_size(
     settings = Settings(database_url="postgresql://u:p@ep-test-pooler.aws.neon.tech/db")
 
     first = await run_migrations(settings)
-    assert first == ["001_initial_schema.sql"]
+    assert first == ["001_initial_schema.sql", "002_semantic_cache.sql"]
     assert connect_calls[0]["statement_cache_size"] == 0
     assert closed is True
 

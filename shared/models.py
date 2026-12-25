@@ -63,17 +63,38 @@ class ModelConfig:
         return 3.0 * self.input_usd_per_1m + self.output_usd_per_1m
 
 
+@dataclass(frozen=True)
+class EmbeddingConfig:
+    """Embedding model configuration used by the semantic cache.
+
+    Attributes:
+        provider: Provider key in ``providers`` (e.g. ``"gemini"``).
+        model: Embedding model identifier (e.g. ``"gemini-embedding-2"``).
+        dimensions: Vector length requested from the embeddings endpoint.
+        l2_normalized: True when returned vectors already have unit L2 norm.
+        query_prefix: Task instruction prepended to every embedded question.
+    """
+
+    provider: str
+    model: str
+    dimensions: int = 768
+    l2_normalized: bool = True
+    query_prefix: str = "task: sentence similarity | query: "
+
+
 class ModelRegistry:
-    """All providers and models, with fast lookup by name."""
+    """All providers, chat models, and embedding settings, with fast lookup by name."""
 
     def __init__(
         self,
         providers: dict[str, ProviderConfig],
         models: list[ModelConfig],
+        embeddings: EmbeddingConfig | None = None,
     ) -> None:
-        """Store the providers and models, and index the models by ID."""
+        """Store the providers, models, and embedding config, indexing models by ID."""
         self.providers = providers
         self.models = models
+        self.embeddings = embeddings
         self._by_id: dict[str, ModelConfig] = {m.id: m for m in models}
 
     def get_model(self, model_id: str) -> ModelConfig | None:
@@ -132,7 +153,20 @@ def load_model_registry(path: Path = MODELS_YAML_PATH) -> ModelRegistry:
             )
         )
 
-    return ModelRegistry(providers=providers, models=models)
+    embeddings: EmbeddingConfig | None = None
+    raw_emb = raw.get("embeddings")
+    if isinstance(raw_emb, dict):
+        embeddings = EmbeddingConfig(
+            provider=raw_emb["provider"],
+            model=raw_emb["model"],
+            dimensions=int(raw_emb.get("dimensions", 768)),
+            l2_normalized=bool(raw_emb.get("l2_normalized", True)),
+            query_prefix=str(
+                raw_emb.get("query_prefix", "task: sentence similarity | query: ")
+            ),
+        )
+
+    return ModelRegistry(providers=providers, models=models, embeddings=embeddings)
 
 
 @lru_cache(maxsize=1)

@@ -27,7 +27,7 @@ def _sample_row(*, revoked: bool = False) -> dict[str, Any]:
         "token_budget": None,
         "blocked_topics": ["crypto"],
         "cache_enabled": True,
-        "cache_threshold": 0.95,
+        "cache_threshold": 0.90,
         "cache_ttl_s": 3600,
         "default_route_id": 3,
     }

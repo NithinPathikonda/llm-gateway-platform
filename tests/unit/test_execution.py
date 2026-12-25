@@ -71,7 +71,7 @@ async def _run(adapters: dict[str, Any], request: FakeRequest, **body: Any) -> t
             body=ChatCompletionRequest(
                 messages=[{"role": "user", "content": "hi"}], stream=True, **body
             ),
-            auth_ctx=AuthContext(1, 1, "team", 60, 20_000_000, None, [], True, 0.95, 60, None),
+            auth_ctx=AuthContext(1, 1, "team", 60, 20_000_000, None, [], True, 0.90, 60, None),
             registry=get_model_registry(),
             adapters=adapters,
             redis_client=redis,

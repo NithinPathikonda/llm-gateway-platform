@@ -113,7 +113,7 @@ def _key_row(
         "token_budget": token_budget,
         "blocked_topics": [],
         "cache_enabled": True,
-        "cache_threshold": 0.95,
+        "cache_threshold": 0.90,
         "cache_ttl_s": 3600,
         "default_route_id": 1,
         "routes": routes

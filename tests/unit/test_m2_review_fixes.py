@@ -72,7 +72,7 @@ class _SimpleRouteDB:
                     "token_budget": None,
                     "blocked_topics": [],
                     "cache_enabled": True,
-                    "cache_threshold": 0.95,
+                    "cache_threshold": 0.90,
                     "cache_ttl_s": 3600,
                     "default_route_id": 1,
                     "routes": db._routes,
@@ -270,7 +270,7 @@ async def test_item4_provider_4xx_classification_and_fallback() -> None:
             ) as client:
                 resp = await client.post(
                     "/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {TEST_KEY}"},
+                    headers={"Authorization": f"Bearer {TEST_KEY}", "X-Tomato-Cache": "bypass"},
                     json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}]},
                 )
                 assert resp.status_code == 200
@@ -334,7 +334,7 @@ async def test_item5_ttft_recorded_only_for_streaming_calls() -> None:
 
             r_stream = await client.post(
                 "/v1/chat/completions",
-                headers={"Authorization": f"Bearer {TEST_KEY}"},
+                headers={"Authorization": f"Bearer {TEST_KEY}", "X-Tomato-Cache": "bypass"},
                 json={"model": "gemini-3.5-flash-lite", "messages": [{"role": "user", "content": "hi"}], "stream": True},
             )
             assert r_stream.status_code == 200
@@ -364,7 +364,7 @@ async def test_item6_malformed_or_old_route_cache_reloads_from_postgres() -> Non
         "token_budget": None,
         "blocked_topics": [],
         "cache_enabled": True,
-        "cache_threshold": 0.95,
+        "cache_threshold": 0.90,
         "cache_ttl_s": 3600,
         "default_route_id": 1,
     }

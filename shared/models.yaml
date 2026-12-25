@@ -81,6 +81,7 @@ models:
 
 embeddings:
   provider: "gemini"
-  model: "gemini-embedding-001"
+  model: "gemini-embedding-2"
   dimensions: 768
   l2_normalized: true
+  query_prefix: "task: sentence similarity | query: "
