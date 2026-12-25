@@ -129,7 +129,7 @@ Verified locally in Docker Compose (plain, stream, chaos, cache hit, 429, blocke
 | Eval datasets | ✅ | ✅ |
 | Background run: v1 and v2 on 2 models | ✅ | 🟡 |
 | Report compares accuracy, latency and cost | ✅ | ✅ |
-| Promotion changes the next request without a deploy | ✅ | ⬜ |
+| Promotion changes the next request without a deploy | ✅ | ✅ |
 | Fallback off during evals, so results belong to the right model | ✅ | ⬜ |
 | Admin UI for teams, keys, budgets and policies | ✅ | ⬜ |
 
