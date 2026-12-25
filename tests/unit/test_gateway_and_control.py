@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from control.app import create_control_app
-from gateway.app import create_app
+from gateway.app import MAX_REQUEST_BYTES, create_app
 from gateway.auth import hash_api_key
 from gateway.providers.base import ProviderError
 from gateway.providers.mock import MockProviderAdapter
@@ -566,3 +566,61 @@ async def test_gateway_pipeline_edge_cases_and_control_error_paths() -> None:
             r_no_db = await client.post("/api/eval/team", json={})
             assert r_no_db.status_code == 503
             assert r_no_db.json()["error"]["code"] == "service_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_proxy_blocks_path_escapes_header_removal_and_huge_bodies() -> None:
+    """A caller cannot leave the public paths, hide ``Origin``, or send a huge body."""
+    seen: list[httpx.Request] = []
+
+    def service(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(service)) as mock_http:
+        app = create_app(
+            settings=Settings(control_url="http://control:8001", agent_url="http://agent:8002"),
+            db_pool=FakeAuthDB(),
+            redis_client=FakeRedis(),
+            http_client=mock_http,
+            providers={},
+        )
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://public.gateway"
+            ) as client:
+                for path in (
+                    "/api/%2e%2e/healthz",
+                    "/admin/%2E%2E/mcp",
+                    "/agent/x/%2e%2e/%2e%2e/healthz",
+                    "/api/..%2fhealthz",
+                    "/api/%2e%2e%5chealthz",
+                ):
+                    resp = await client.get(path)
+                    assert resp.status_code == 400, path
+                    assert resp.json()["error"]["code"] == "invalid_request"
+                assert seen == []
+
+                # An encoded "?" stays in the path instead of starting a query.
+                await client.get("/admin/prompts/a%3Fb%20c?page=2")
+                assert seen[-1].url.raw_path == b"/admin/prompts/a%3Fb%20c?page=2"
+
+                await client.post(
+                    "/mcp",
+                    headers={
+                        "Origin": "https://evil.example",
+                        "X-Forwarded-Proto": "https",
+                        "Connection": "origin, x-forwarded-proto",
+                    },
+                )
+                assert seen[-1].headers["origin"] == "https://evil.example"
+                assert seen[-1].headers["x-forwarded-proto"] == "https"
+
+                forwarded = len(seen)
+                huge = b"x" * (MAX_REQUEST_BYTES + 1)
+                for path in ("/admin/login", "/agent/chat", "/v1/chat/completions"):
+                    resp = await client.post(
+                        path, content=huge, headers={"Authorization": f"Bearer {TEST_KEY}"}
+                    )
+                    assert resp.status_code == 413, path
+                assert len(seen) == forwarded

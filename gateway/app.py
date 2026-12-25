@@ -53,6 +53,9 @@ from shared.redis import check_redis_health, create_redis_client
 from shared.schemas import APIError, ChatCompletionRequest
 
 logger = logging.getLogger(__name__)
+
+# Large enough for long chats, small enough that a few requests cannot fill the memory.
+MAX_REQUEST_BYTES = 4 * 1024 * 1024
 install_pii_logging_filter()
 
 PROXY_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"]
@@ -234,6 +237,8 @@ def create_app(
         title="Tomato AI Platform Gateway",
         version="0.1.0",
         lifespan=lifespan,
+        # The other services are private, so this one limit covers all public traffic.
+        max_body_size=MAX_REQUEST_BYTES,
     )
     register_error_handlers(app)
 
