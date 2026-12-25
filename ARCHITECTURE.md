@@ -87,6 +87,7 @@ Main files: [gateway/app.py](gateway/app.py), [gateway/pipeline.py](gateway/pipe
 
 A route has a policy: `cheapest`, `fastest` (using recent time to first token) or `best`. The policy gives an ordered list of models, and the next choice prefers a different provider, because a provider problem usually affects all its models.
 
+- **Last resort:** OpenRouter picks a different free model each time, so its speed and quality vary. It comes last under every policy, even though it costs nothing.
 - **Retry:** at most two attempts per model, with a short random wait. Only errors that may go away soon are retried.
 - **Fall back:** rate limits, server errors, timeouts and connection errors move on to the next model.
 - **Do not fall back:** if the provider says the request itself is invalid, the client gets a 400.

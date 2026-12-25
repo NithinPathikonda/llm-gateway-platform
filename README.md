@@ -255,6 +255,7 @@ Postgres runs on Neon; everything else runs on Railway. Create a Redis database 
 - Names, addresses and numbers written as words are not hidden.
 - The cache was tuned on only 40 question pairs, and the sample eval has only 20 questions.
 - Free models have small daily limits. When all of them run out, requests return 503.
+- One backup, Qwen on Groq, is a preview model that Groq may remove. Requests would then skip it.
 - The refund agent's daily limit is shared by all visitors.
 - When many requests arrive in the same instant, the added delay can go above 50 ms (see [Load test](#load-test)).
 
