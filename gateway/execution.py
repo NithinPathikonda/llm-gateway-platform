@@ -31,6 +31,7 @@ from gateway.providers.base import (
     chunk_has_content,
 )
 from gateway.router import record_ttft
+from gateway.traces import TraceRecorder, map_error_kind_to_outcome
 from gateway.usage import (
     StreamMeter,
     calculate_cost_micro_inr,
@@ -98,6 +99,7 @@ class CallContext:
     sleep_fn: Callable[[float], Awaitable[Any]]
     rng_fn: Callable[[], float]
     excluded_wait_s: float = 0.0
+    recorder: TraceRecorder | None = None
 
     @property
     def redis_ok(self) -> bool:
@@ -125,8 +127,11 @@ class CallContext:
 
     def headers(self, provider: str, model_id: str, *, fallback: bool) -> dict[str, str]:
         """Build the X-Tomato-* headers that show how the request was handled."""
-        elapsed_s = time.perf_counter() - self.request_start
-        overhead_ms = max(0, int((elapsed_s - self.excluded_wait_s) * 1000))
+        if self.recorder is not None:
+            overhead_ms = self.recorder.lock_overhead_ms(self.excluded_wait_s)
+        else:
+            elapsed_s = time.perf_counter() - self.request_start
+            overhead_ms = max(0, int((elapsed_s - self.excluded_wait_s) * 1000))
         return {
             "X-Tomato-Trace-Id": self.trace_id,
             "X-Tomato-Provider": provider,
@@ -358,6 +363,7 @@ class ProviderCall:
             open_breakers: list[tuple[int, ModelConfig]] = []
             for index, model in enumerate(self.ctx.candidates):
                 if self.ctx.remaining_s() <= 0:
+                    self._record_attempt(model, "deadline_exceeded", 0)
                     self._note_failure(model, "request deadline exceeded")
                     break
                 if self._skip(model):
@@ -365,6 +371,7 @@ class ProviderCall:
                 decision = await self._check_breaker(model)
                 if not decision.allowed:
                     open_breakers.append((decision.open_until_ms, model))
+                    self._record_attempt(model, "breaker_open", 0)
                     self._note_failure(model, f"circuit breaker {decision.state}")
                     continue
                 has_more = bool(open_breakers) or any(
@@ -385,8 +392,21 @@ class ProviderCall:
             reasons = "; ".join(self.failures) or "no providers available"
             raise APIError(503, "all_providers_failed", f"All providers failed: {reasons}")
         finally:
+            if self.ctx.recorder is not None:
+                self.ctx.recorder.excluded_wait_s = self.ctx.excluded_wait_s
             if not self.settled:
                 self._settle(actual_inr=0, actual_tok=0)
+
+    def _record_attempt(self, model: ModelConfig, outcome: str, ms: int) -> int:
+        """Append one attempt with a short fixed outcome word onto the request trace."""
+        if self.ctx.recorder is None:
+            return -1
+        return self.ctx.recorder.add_attempt(
+            provider=model.provider,
+            model=model.id,
+            outcome=outcome,
+            ms=ms,
+        )
 
     def _note_failure(self, model: ModelConfig, reason: str) -> None:
         """Remember why a model was not used, for the final error message."""
@@ -396,6 +416,7 @@ class ProviderCall:
         """Return True if chaos fails this provider or it has no API key."""
         if self.ctx.chaos_provider is not None and model.provider == self.ctx.chaos_provider:
             self.ctx.spawn(self.ctx.record_failure(model, is_chaos=True))
+            self._record_attempt(model, "chaos", 0)
             self._note_failure(model, "chaos fail-provider")
             return True
         if model.provider not in self.ctx.adapters:
@@ -429,6 +450,7 @@ class ProviderCall:
             )
         if self.paid_reservation is not None:
             return True
+        self._record_attempt(model, "cap_reached", 0)
         self._note_failure(
             model,
             "platform daily cap reached"
@@ -453,15 +475,26 @@ class ProviderCall:
             for attempt in range(max_attempts):
                 if self.ctx.remaining_s() <= 0:
                     await self.ctx.release_probe(model, decision)
+                    self._record_attempt(model, "deadline_exceeded", 0)
                     self._note_failure(model, "request deadline exceeded")
                     return None
+                attempt_started = time.perf_counter()
                 try:
                     if self.stream:
-                        return await self._attempt_stream(model, decision)
-                    return await self._attempt_plain(model, decision, has_more=has_more)
+                        return await self._attempt_stream(
+                            model, decision, attempt_started=attempt_started
+                        )
+                    return await self._attempt_plain(
+                        model,
+                        decision,
+                        has_more=has_more,
+                        attempt_started=attempt_started,
+                    )
                 except ProviderError as exc:
                     error = exc
 
+                attempt_ms = int((time.perf_counter() - attempt_started) * 1000)
+                self._record_attempt(model, map_error_kind_to_outcome(error.kind), attempt_ms)
                 if error.kind == "invalid_json_output" and self.json_mode:
                     return self._bad_json_result(model, decision, error)
                 if error.kind == "bad_request":
@@ -495,7 +528,12 @@ class ProviderCall:
             self.ctx.excluded_wait_s += time.perf_counter() - started
 
     async def _attempt_plain(
-        self, model: ModelConfig, decision: BreakerDecision, *, has_more: bool
+        self,
+        model: ModelConfig,
+        decision: BreakerDecision,
+        *,
+        has_more: bool,
+        attempt_started: float,
     ) -> CollectedCallResult:
         """Make one plain call and charge for it.
 
@@ -520,13 +558,16 @@ class ProviderCall:
             self.ctx.excluded_wait_s += time.perf_counter() - started
 
         text, tool_calls = extract_plain_output(result.payload)
-        usage, _ = resolve_usage(
+        usage, estimated = resolve_usage(
             result.usage,
             request_dict=self.request,
             output_text=text,
             output_tool_calls=tool_calls,
         )
-        settlement = self.charge(model, usage)
+        self._record_attempt(
+            model, "ok", int((time.perf_counter() - attempt_started) * 1000)
+        )
+        settlement = self.charge(model, usage, estimated=estimated)
         self.ctx.spawn(self.ctx.record_success(model, decision))
         return CollectedCallResult(
             provider=result.provider,
@@ -541,9 +582,14 @@ class ProviderCall:
         )
 
     async def _attempt_stream(
-        self, model: ModelConfig, decision: BreakerDecision
+        self,
+        model: ModelConfig,
+        decision: BreakerDecision,
+        *,
+        attempt_started: float | None = None,
     ) -> CollectedCallResult | LiveStream:
         """Open a stream and wait for its first text, or for all of it in JSON mode."""
+        stream_started = attempt_started if attempt_started is not None else time.perf_counter()
         upstream = self.ctx.adapters[model.provider].stream(self.request, model)
         meter = StreamMeter()
         chunks: list[StreamChunk] = []
@@ -566,6 +612,9 @@ class ProviderCall:
                     provider=model.provider,
                     message="stream closed before emitting content",
                 ) from exc
+            self._record_attempt(
+                model, "ok", int((time.perf_counter() - stream_started) * 1000)
+            )
             self.ctx.spawn(self.ctx.record_success(model, decision))
             return self._collected(model, meter, chunks)
         except TimeoutError as exc:
@@ -578,6 +627,9 @@ class ProviderCall:
             raise
         except (ClientDisconnected, asyncio.CancelledError) as exc:
             # Charge before closing, because closing can itself be cancelled.
+            self._record_attempt(
+                model, "disconnected", int((time.perf_counter() - stream_started) * 1000)
+            )
             result = self._collected(model, meter, chunks, disconnected=True)
             self.ctx.spawn(self.ctx.release_probe(model, decision))
             await upstream.aclose()
@@ -589,7 +641,20 @@ class ProviderCall:
             await self.ctx.release_probe(model, decision)
             raise
 
-        live = LiveStream(self, model, decision, upstream, meter, chunks, self.paid_reservation)
+        attempt_idx = self._record_attempt(
+            model, "ok", int((time.perf_counter() - stream_started) * 1000)
+        )
+        live = LiveStream(
+            self,
+            model,
+            decision,
+            upstream,
+            meter,
+            chunks,
+            self.paid_reservation,
+            attempt_index=attempt_idx,
+            attempt_started=stream_started,
+        )
         self.settled = True  # The stream now owns both reservations.
         self.paid_reservation = None
         return live
@@ -634,7 +699,10 @@ class ProviderCall:
 
         If the client left before the provider sent anything, nothing is charged.
         """
-        usage = meter.total(self.request, truncated=disconnected) if chunks else Usage(0, 0, 0)
+        if chunks:
+            usage, estimated = meter.total_with_flag(self.request, truncated=disconnected)
+        else:
+            usage, estimated = Usage(0, 0, 0), False
         return CollectedCallResult(
             provider=model.provider,
             model=model.id,
@@ -645,7 +713,7 @@ class ProviderCall:
             buffered_chunks=chunks,
             finish_reason=_extract_stream_finish_reason(chunks),
             disconnected=disconnected,
-            settlement=self.charge(model, usage),
+            settlement=self.charge(model, usage, estimated=estimated),
         )
 
     def _bad_json_result(
@@ -665,11 +733,24 @@ class ProviderCall:
             settlement=self._settle(actual_inr=0, actual_tok=0),
         )
 
-    def charge(self, model: ModelConfig, usage: Usage) -> asyncio.Task[Any]:
+    def charge(
+        self,
+        model: ModelConfig,
+        usage: Usage,
+        *,
+        estimated: bool = False,
+    ) -> asyncio.Task[Any]:
         """Charge the team, and the daily cap for a paid provider, for real usage."""
         cost = calculate_cost_micro_inr(
             usage.prompt_tokens, usage.completion_tokens, model, self.ctx.usd_inr
         )
+        if self.ctx.recorder is not None:
+            self.ctx.recorder.add_charge(
+                input_tokens=usage.prompt_tokens,
+                output_tokens=usage.completion_tokens,
+                cost_micro_inr=cost,
+                usage_estimated=estimated,
+            )
         return self._settle(actual_inr=cost, actual_tok=usage.total_tokens)
 
     def _settle(self, *, actual_inr: int, actual_tok: int) -> asyncio.Task[Any]:
@@ -704,6 +785,9 @@ class LiveStream:
         meter: StreamMeter,
         chunks: list[StreamChunk],
         paid_reservation: Reservation | None,
+        *,
+        attempt_index: int = -1,
+        attempt_started: float | None = None,
     ) -> None:
         """Remember the open stream and the ``chunks`` that were read so far."""
         self.call = call
@@ -714,6 +798,8 @@ class LiveStream:
         self.meter = meter
         self.chunks = chunks
         self.paid_reservation = paid_reservation
+        self.attempt_index = attempt_index
+        self.attempt_started = attempt_started if attempt_started is not None else time.perf_counter()
         self.completed = False
         self.outcome_recorded = False
 
@@ -741,6 +827,9 @@ class LiveStream:
         """
         visible_parts: list[str] = []
         finish_reason: str | None = None
+        stream_status = 499
+        stream_error_code: str | None = "client_disconnected"
+        attempt_outcome = "disconnected"
 
         def _collect_visible(chunk: StreamChunk) -> None:
             nonlocal finish_reason
@@ -757,13 +846,20 @@ class LiveStream:
             for chunk in self.chunks:
                 _collect_visible(chunk)
                 if include_usage or not chunk.is_usage_only:
+                    if self.ctx.recorder is not None and chunk_has_content(chunk):
+                        self.ctx.recorder.mark_first_stream_byte()
                     yield _sse(chunk.data)
             while not await self.ctx.raw_request.is_disconnected():
+                wait_started = time.perf_counter()
                 try:
                     async with asyncio.timeout(max(0.0, self.ctx.remaining_s())):
                         chunk = await anext(self.upstream)
                 except StopAsyncIteration:
+                    self.ctx.excluded_wait_s += time.perf_counter() - wait_started
                     self.completed = True
+                    stream_status = 200
+                    stream_error_code = None
+                    attempt_outcome = "ok"
                     self._record(self.ctx.record_success(self.model, self.decision))
                     yield "data: [DONE]\n\n"
                     if on_complete is not None:
@@ -780,10 +876,18 @@ class LiveStream:
                         )
                     return
                 except TimeoutError:
+                    self.ctx.excluded_wait_s += time.perf_counter() - wait_started
+                    stream_status = 502
+                    stream_error_code = "stream_failed"
+                    attempt_outcome = "timeout"
                     self._record(self.ctx.record_failure(self.model, self.decision))
                     yield _sse_error(f"Provider {self.model.provider} timed out mid-stream.")
                     return
                 except ProviderError as exc:
+                    self.ctx.excluded_wait_s += time.perf_counter() - wait_started
+                    stream_status = 502
+                    stream_error_code = "stream_failed"
+                    attempt_outcome = map_error_kind_to_outcome(exc.kind)
                     if should_count_error(exc):
                         self._record(
                             self.ctx.record_failure(
@@ -792,16 +896,38 @@ class LiveStream:
                         )
                     yield _sse_error(f"Provider {exc.provider} failed mid-stream: {exc.message}")
                     return
+                self.ctx.excluded_wait_s += time.perf_counter() - wait_started
                 self.meter.add(chunk)
                 _collect_visible(chunk)
                 if include_usage or not chunk.is_usage_only:
+                    if self.ctx.recorder is not None and chunk_has_content(chunk):
+                        self.ctx.recorder.mark_first_stream_byte()
                     yield _sse(chunk.data)
         finally:
-            # Charge before closing: a disconnect can cancel the close.
+            # Charge before closing and before finishing the trace so partial tokens/cost match.
             self.call.paid_reservation = self.paid_reservation
-            self.call.charge(
-                self.model, self.meter.total(self.call.request, truncated=not self.completed)
+            usage, estimated = self.meter.total_with_flag(
+                self.call.request, truncated=not self.completed
             )
+            self.call.charge(self.model, usage, estimated=estimated)
+            if self.ctx.recorder is not None:
+                total_ms = int((time.perf_counter() - self.attempt_started) * 1000)
+                self.ctx.recorder.update_attempt(
+                    self.attempt_index, outcome=attempt_outcome, ms=total_ms
+                )
+                self.ctx.recorder.set_winner(
+                    provider=self.model.provider,
+                    model=self.model.id,
+                    fallback=self.fallback,
+                )
+                resp_text = "".join(visible_parts)
+                if not resp_text and self.meter.tool_calls:
+                    resp_text = json.dumps(self.meter.tool_calls, ensure_ascii=False)
+                self.ctx.recorder.finish(
+                    status=stream_status,
+                    error_code=stream_error_code,
+                    response_text=resp_text or None,
+                )
             if not self.outcome_recorded:
                 self.ctx.spawn(self.ctx.release_probe(self.model, self.decision))
             await self.upstream.aclose()

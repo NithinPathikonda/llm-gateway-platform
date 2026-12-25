@@ -49,6 +49,7 @@ from gateway.router import (
     parse_chaos_header,
     resolve_route,
 )
+from gateway.traces import TraceRecorder, trace_replayed_sse_stream
 from gateway.usage import resolve_output_cap
 from shared.config import Settings
 from shared.models import ModelConfig, ModelRegistry
@@ -162,10 +163,14 @@ def _build_hit_headers(
     model_id: str,
     request_start: float,
     excluded_wait_s: float,
+    recorder: TraceRecorder | None = None,
 ) -> dict[str, str]:
     """Build X-Tomato-* response headers for a semantic cache hit."""
-    elapsed_s = time.perf_counter() - request_start
-    overhead_ms = max(0, int((elapsed_s - excluded_wait_s) * 1000))
+    if recorder is not None:
+        overhead_ms = recorder.lock_overhead_ms(excluded_wait_s)
+    else:
+        elapsed_s = time.perf_counter() - request_start
+        overhead_ms = max(0, int((elapsed_s - excluded_wait_s) * 1000))
     return {
         "X-Tomato-Trace-Id": trace_id,
         "X-Tomato-Provider": provider,
@@ -189,6 +194,7 @@ async def handle_chat_completions(
     rate_limiter: RateLimiter | None = None,
     budget_manager: BudgetManager | None = None,
     semantic_cache: SemanticCache | None = None,
+    recorder: TraceRecorder | None = None,
     usd_inr: int = 90,
     request_start: float | None = None,
     redis_state: dict[str, bool] | None = None,
@@ -216,6 +222,11 @@ async def handle_chat_completions(
     chaos_provider = parse_chaos_header(raw_chaos_header, set(registry.providers))
     has_chaos_header = chaos_provider is not None or bool((raw_chaos_header or "").strip())
 
+    route, requested_model = resolve_route(body.model, auth_ctx, registry)
+    if recorder is not None:
+        recorder.set_request_meta(requested_model=body.model, is_stream=body.stream)
+        recorder.set_route(route.name, route.policy)
+
     # 1. Cheap checks that need no provider.
     limiter = rate_limiter or RateLimiter(redis_client)
     await limiter.check(auth_ctx.key_id, auth_ctx.rpm, redis_state=redis_state)
@@ -223,6 +234,8 @@ async def handle_chat_completions(
 
     # 2. Remove personal data. Only the redacted request is used from here on.
     request, pii_redacted = redact_request(body.model_dump(exclude_none=True))
+    if recorder is not None:
+        recorder.set_redacted_request(request)
     topic_result = await check_blocked_topics(
         redacted_request=request,
         blocked_topics=auth_ctx.blocked_topics,
@@ -235,6 +248,8 @@ async def handle_chat_completions(
         chaos_provider=chaos_provider,
         request_deadline=deadline,
     )
+    if recorder is not None:
+        recorder.excluded_wait_s = topic_result.classifier_wait_s
 
     # 3. Read-only budget pre-check (reserves nothing; 429 even if cached).
     active_budget = budget_manager or BudgetManager(redis_client, db_pool=db_pool)
@@ -246,7 +261,6 @@ async def handle_chat_completions(
     )
 
     # 4. Semantic cache lookup before reserving budget or calling any provider.
-    route, requested_model = resolve_route(body.model, auth_ctx, registry)
     bypass_cache = raw_request.headers.get("x-tomato-cache", "").strip().lower() == "bypass"
     include_usage = bool(body.stream_options and body.stream_options.include_usage)
     default_emb_model = (
@@ -277,23 +291,46 @@ async def handle_chat_completions(
         chaos_provider=chaos_provider,
         request_deadline=deadline,
     )
-    trace_id = f"tr_{uuid.uuid4().hex[:16]}"
+    trace_id = recorder.trace_id if recorder is not None else f"tr_{uuid.uuid4().hex[:16]}"
     excluded_wait_s = topic_result.classifier_wait_s + lookup.embedding_wait_s
+    if recorder is not None:
+        recorder.excluded_wait_s = excluded_wait_s
+        recorder.cache_status = lookup.status
     _spawn_background(background_tasks, cache.record_stat(auth_ctx.team_id, lookup.status))
 
     if lookup.status == "HIT" and lookup.answer is not None:
-        return build_cache_hit_response(
+        if recorder is not None:
+            recorder.set_winner(
+                provider=lookup.answer.provider,
+                model=lookup.answer.model,
+                fallback=False,
+                cache_status="HIT",
+            )
+        hit_headers = _build_hit_headers(
+            trace_id=trace_id,
+            provider=lookup.answer.provider,
+            model_id=lookup.answer.model,
+            request_start=started,
+            excluded_wait_s=excluded_wait_s,
+            recorder=recorder,
+        )
+        hit_resp = build_cache_hit_response(
             lookup.answer,
             stream=body.stream,
             include_usage=include_usage,
-            headers=_build_hit_headers(
-                trace_id=trace_id,
-                provider=lookup.answer.provider,
-                model_id=lookup.answer.model,
-                request_start=started,
-                excluded_wait_s=excluded_wait_s,
-            ),
+            headers=hit_headers,
         )
+        if isinstance(hit_resp, StreamingResponse):
+            hit_resp.body_iterator = trace_replayed_sse_stream(
+                hit_resp.body_iterator,  # type: ignore[arg-type]
+                recorder=recorder,
+                raw_request=raw_request,
+                response_text=lookup.answer.content,
+            )
+            return hit_resp
+        if recorder is not None:
+            recorder.finish(status=200, response_text=lookup.answer.content)
+        return hit_resp
 
     # 5. Choose models, then reserve the highest possible cost.
     candidates, first_choice_id = await _choose_candidates(
@@ -325,6 +362,7 @@ async def handle_chat_completions(
         sleep_fn=sleep_fn,
         rng_fn=rng_fn,
         excluded_wait_s=excluded_wait_s,
+        recorder=recorder,
     )
     hold = await ctx.reserve_team(request)
 
@@ -367,14 +405,27 @@ async def handle_chat_completions(
         )
     answer = await ProviderCall(ctx, request, hold, stream=body.stream).run()
     if isinstance(answer, LiveStream):
+        headers = ctx.headers(
+            answer.model.provider, answer.model.id, fallback=answer.fallback
+        )
         return StreamingResponse(
             answer.events(include_usage=include_usage, on_complete=store_callback),
             status_code=200,
             media_type="text/event-stream",
-            headers=ctx.headers(answer.model.provider, answer.model.id, fallback=answer.fallback),
+            headers=headers,
+        )
+    if recorder is not None:
+        recorder.set_winner(
+            provider=answer.provider, model=answer.model, fallback=answer.fallback
         )
     if answer.disconnected:
-        return Response(status_code=499)
+        if recorder is not None:
+            recorder.finish(
+                status=499,
+                error_code="client_disconnected",
+                response_text=answer.output_text or None,
+            )
+        return Response(status_code=499, headers={"X-Tomato-Trace-Id": trace_id})
     if store_callback is not None:
         ctx.spawn(
             store_callback(
@@ -386,8 +437,14 @@ async def handle_chat_completions(
                 answer.tool_calls,
             )
         )
+    headers = ctx.headers(answer.provider, answer.model, fallback=answer.fallback)
+    if recorder is not None:
+        resp_text = answer.output_text
+        if not resp_text and answer.tool_calls:
+            resp_text = json.dumps(answer.tool_calls, ensure_ascii=False)
+        recorder.finish(status=200, response_text=resp_text or None)
     return JSONResponse(
         status_code=200,
         content=answer.payload,
-        headers=ctx.headers(answer.provider, answer.model, fallback=answer.fallback),
+        headers=headers,
     )
