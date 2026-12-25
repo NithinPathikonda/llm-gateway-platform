@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% from "macros.html" import run_badge %}
+{% block title %}Eval #{{ run.id }} · Tomato AI Control{% endblock %}
+{% block content %}
+<div class="header-row">
+  <h1>Eval #{{ run.id }} {{ run_badge(run.status) }}</h1>
+  <div class="filters">
+    <a href="/admin/evals/{{ run.id }}" class="btn btn-primary">Refresh</a>
+    {% if is_active or can_resume %}
+    <form method="post" action="/admin/evals/{{ run.id }}/{{ 'cancel' if is_active else 'resume' }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="btn">{{ 'Cancel' if is_active else 'Get the missing answers' }}</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+<p><a href="/admin/prompts/{{ run.prompt }}">{{ run.prompt }}</a> on {{ run.dataset }} · {{ answered }} of {{ total }} answers · started {{ run.created_at | ist }}
+ · <a href="/admin/traces?trace_group=eval-run-{{ run.id }}">traces</a></p>
+{% if run.error %}<div class="alert">{{ run.error }}</div>{% endif %}
+<div class="card table-wrap">
+  <h2>Results</h2>
+  <table>
+    <thead><tr><th>Model</th><th>Version</th><th class="num">Accuracy</th><th class="num">Correct</th><th class="num">Typical time</th><th class="num">Tokens</th><th class="num">Cost</th></tr></thead>
+    <tbody>
+      {% for r in report %}
+      <tr>
+        <td class="mono">{{ r.model }}</td><td>v{{ r.version }}</td>
+        <td class="num"><strong>{{ r.accuracy | pct }}</strong></td>
+        <td class="num">{{ r.correct }} of {{ r.answered }}{% if r.answered < run['items'] %} <span class="badge badge-warn">{{ run['items'] - r.answered }} missing</span>{% endif %}</td>
+        <td class="num">{{ r.p50_latency_ms | ms }}</td><td class="num">{{ '{:,}'.format(r.tokens) }}</td><td class="num">{{ r.cost_micro_inr | inr }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7">No answers yet. Refresh in a few seconds.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="metric-sub">An answer is correct only if it is exactly the expected word. Cost uses list prices, even for free models.</p>
+</div>
+{% if best and not is_active %}
+<div class="card">
+  <h2>Best result: v{{ best.version }} on {{ best.model }} ({{ best.accuracy | pct }})</h2>
+  {% if best.version == run.live_version %}<p>This version is already live.</p>{% else %}
+  <form method="post" action="/admin/prompts/{{ run.prompt }}/promote">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="version" value="{{ best.version }}">
+    <button class="btn btn-primary">Make v{{ best.version }} live</button>
+  </form>{% endif %}
+</div>
+{% endif %}
+{% if wrong %}
+<div class="card table-wrap">
+  <h2>Wrong answers ({{ wrong | length }})</h2>
+  <table>
+    <thead><tr><th>Model</th><th>Version</th><th>Input</th><th>Expected</th><th>Answer</th></tr></thead>
+    <tbody>
+      {% for w in wrong %}
+      <tr><td class="mono">{{ w.model }}</td><td>v{{ w.version }}</td><td>{{ w['values'].values() | join(' · ') }}</td><td>{{ w.expected }}</td><td>{{ w.output | truncate(200) or '(empty)' }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+{% endblock %}

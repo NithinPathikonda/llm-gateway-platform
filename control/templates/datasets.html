@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Datasets · Tomato AI Control{% endblock %}
+{% block content %}
+<div class="header-row"><h1>Datasets</h1><a href="/admin/evals" class="btn">Back to evals</a></div>
+<div class="card table-wrap">
+  <table>
+    <thead><tr><th>Name</th><th>Description</th><th class="num">Items</th></tr></thead>
+    <tbody>
+      {% for d in datasets %}
+      <tr><td><a href="/admin/datasets/{{ d.id }}">{{ d.name }}</a></td><td>{{ d.description }}</td><td class="num">{{ d['items'] }}</td></tr>
+      {% else %}
+      <tr><td colspan="3">No datasets yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<div class="card">
+  <h2>New dataset</h2>
+  <form method="post" action="/admin/datasets" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field"><label for="name">Name</label><input id="name" name="name" maxlength="80" required></div>
+    <div class="field"><label for="description">Description</label><input id="description" name="description" maxlength="300"></div>
+    <div class="field"><label for="items">Items, one JSON object per line. Use made-up data only.</label>
+      <textarea id="items" name="items" rows="8" required placeholder='{"input": {"message": "My order never came"}, "expected": "refund"}'></textarea></div>
+    <div><button class="btn btn-primary">Create</button></div>
+  </form>
+</div>
+{% endblock %}

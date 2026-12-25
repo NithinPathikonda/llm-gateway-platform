@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}{{ team.name }} · Tomato AI Control{% endblock %}
+{% block content %}
+<div class="header-row">
+  <h1>{{ team.name }}</h1>
+  <a href="/admin/traces?team_id={{ team.id }}" class="btn">Traces</a>
+</div>
+{% if saved == 'now' %}<div class="notice">Saved. The gateway uses it within 5 seconds.</div>{% endif %}
+{% if saved == 'soon' %}<div class="alert">Saved, but Redis was unavailable. It can take up to 60 seconds to apply.</div>{% endif %}
+{% if new_key %}
+<div class="notice">
+  <strong>Copy this key now. It is shown only once.</strong>
+  <pre>{{ new_key }}</pre>
+</div>
+{% endif %}
+{% if not editable %}<div class="alert">You can view this team, but this login can change only the teams it created.</div>{% endif %}
+<div class="card">
+  <h2>Settings</h2>
+  <form method="post" action="/admin/teams/{{ team.id }}" class="stack">
+    <fieldset class="plain" {% if not editable %}disabled{% endif %}>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="filters">
+        <div class="field"><label for="budget_inr">Monthly budget in ₹ (maximum {{ '{:,}'.format(max_budget) }})</label><input id="budget_inr" name="budget_inr" inputmode="decimal" value="{{ budget_inr }}" required></div>
+        <div class="field"><label for="token_budget">Monthly tokens (empty = no limit)</label><input id="token_budget" name="token_budget" inputmode="numeric" value="{{ team.token_budget if team.token_budget is not none else '' }}"></div>
+        <div class="field"><label for="policy">Routing policy</label>
+          <select id="policy" name="policy">{% for p in policies %}<option {% if p == team.policy %}selected{% endif %}>{{ p }}</option>{% endfor %}</select></div>
+        <div class="field"><label for="cache_threshold">Cache threshold (0.90 to 1)</label><input id="cache_threshold" name="cache_threshold" inputmode="decimal" value="{{ team.cache_threshold }}" required></div>
+        <div class="field"><label for="cache_ttl_s">Cache lifetime in seconds</label><input id="cache_ttl_s" name="cache_ttl_s" inputmode="numeric" value="{{ team.cache_ttl_s }}" required></div>
+      </div>
+      <label class="check"><input type="checkbox" name="cache_enabled" {% if team.cache_enabled %}checked{% endif %}> Use the semantic cache</label>
+      <fieldset><legend>Allowed models (none ticked = all)</legend>
+        {% for m in models %}<label class="check"><input type="checkbox" name="allowed_models" value="{{ m.id }}" {% if m.id in (team.allowed_models or []) %}checked{% endif %}> {{ m.id }}</label>{% endfor %}
+      </fieldset>
+      <div class="field"><label for="blocked_topics">Blocked topics, separated by commas</label>
+        <textarea id="blocked_topics" name="blocked_topics" rows="2" maxlength="2000">{{ team.blocked_topics | join(', ') }}</textarea></div>
+      <div><button class="btn btn-primary">Save</button></div>
+    </fieldset>
+  </form>
+</div>
+<div class="card table-wrap">
+  <h2>API keys</h2>
+  {% if editable %}
+  <form method="post" action="/admin/teams/{{ team.id }}/keys" class="filters">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field"><label for="rpm">Requests per minute (maximum {{ '{:,}'.format(max_rpm) }})</label><input id="rpm" name="rpm" inputmode="numeric" value="60" required></div>
+    <button class="btn btn-primary">Create key</button>
+  </form>
+  {% endif %}
+  <table>
+    <thead><tr><th>Key</th><th class="num">Per minute</th><th>Created</th><th>Status</th><th></th></tr></thead>
+    <tbody>
+      {% for k in keys %}
+      <tr>
+        <td class="mono">{{ k.prefix }}…</td><td class="num">{{ k.rpm }}</td><td>{{ k.created_at | ist }}</td>
+        <td>{% if k.revoked_at %}<span class="badge badge-err">revoked</span>{% else %}<span class="badge badge-ok">active</span>{% endif %}</td>
+        <td>{% if editable and not k.revoked_at %}
+          <form method="post" action="/admin/teams/{{ team.id }}/keys/{{ k.id }}/revoke"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn">Revoke</button></form>{% endif %}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5">No keys yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

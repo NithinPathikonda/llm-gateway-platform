@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}{{ prompt.name }} · Tomato AI Control{% endblock %}
+{% block content %}
+<div class="header-row">
+  <h1>{{ prompt.name }}</h1>
+  <a href="/admin/evals?prompt={{ prompt.name | urlencode }}" class="btn">Run an eval</a>
+</div>
+{% if promoted == 'now' %}<div class="notice">Version {{ prompt.live_version }} is live. The next request uses it.</div>{% endif %}
+{% if promoted == 'soon' %}<div class="alert">Version {{ prompt.live_version }} is saved as live, but Redis was unavailable. It can take up to 60 seconds to apply.</div>{% endif %}
+<div class="card table-wrap">
+  <table>
+    <thead><tr><th>Version</th><th>Created</th><th>Variables</th><th></th></tr></thead>
+    <tbody>
+      {% for v in versions %}
+      <tr>
+        <td>v{{ v.version }} {% if v.version == prompt.live_version %}<span class="badge badge-ok">live</span>{% endif %}</td>
+        <td>{{ v.created_at | ist }}</td>
+        <td class="mono">{{ v.variables | join(', ') or '—' }}</td>
+        <td>
+          {% if v.version != prompt.live_version %}
+          <form method="post" action="/admin/prompts/{{ prompt.name }}/promote">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="version" value="{{ v.version }}">
+            <button class="btn">Make live</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<div class="card">
+  <h2>Compare versions</h2>
+  <form method="get" class="filters">
+    {% for field, chosen in [('old', old), ('new', new)] %}
+    <div class="field"><label for="{{ field }}">{{ 'From' if field == 'old' else 'To' }}</label>
+      <select id="{{ field }}" name="{{ field }}">
+        {% for v in versions %}<option value="{{ v.version }}" {% if v.version == chosen %}selected{% endif %}>v{{ v.version }}</option>{% endfor %}
+      </select></div>
+    {% endfor %}
+    <button class="btn">Compare</button>
+  </form>
+  <div class="diff">
+    {% for kind, line in diff_lines %}<div class="diff-{{ kind }}">{{ {'added': '+', 'removed': '−', 'same': ' '}[kind] }} {{ line }}</div>{% endfor %}
+  </div>
+</div>
+<div class="card">
+  <h2>Save a new version</h2>
+  <p class="metric-sub">Saved versions never change. The new one is not live until you choose “Make live”.</p>
+  <form method="post" action="/admin/prompts/{{ prompt.name }}/versions" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field"><label for="template">Template</label>
+      <textarea id="template" name="template" rows="12" maxlength="8000" required>{{ versions[0].template }}</textarea></div>
+    <div><button class="btn btn-primary">Save as v{{ newest + 1 }}</button></div>
+  </form>
+</div>
+{% endblock %}
