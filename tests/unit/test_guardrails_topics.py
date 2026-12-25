@@ -312,6 +312,7 @@ async def test_classifier_fallback_chaos_unclear_injection_timeout_and_all_fail(
         [
             ProviderError("server_error", provider="groq", status=500, message="down 20b"),
             ProviderError("server_error", provider="groq", status=500, message="down 120b"),
+            ProviderError("server_error", provider="groq", status=500, message="down qwen"),
         ],
     )
     gemini_err = _ScriptedAdapter("gemini", ["garbled non-json"])

@@ -526,12 +526,12 @@ async def test_schema_repair_charges_both_calls_and_refuses_when_budget_too_smal
 
     # 2. Budget enough for call 1, too small for repair call -> 429 budget_exceeded, call 1 settled, 0 open res
     redis2 = fakeredis_aio.FakeRedis(decode_responses=True)
-    groq_120b = registry.get_model("openai/gpt-oss-120b")
-    assert groq_120b is not None
-    # Reservation is priced at the most expensive usable candidate (groq 120b).
+    dearest = registry.get_model("qwen/qwen3.8-27b")
+    assert dearest is not None
+    # Reservation is priced at the most expensive usable candidate (Qwen on Groq).
     # Give enough budget for call 1's reservation, and make call 1's actual spend consume
     # most of it so the larger repair reservation cannot fit.
-    first_reserve = calculate_cost_micro_inr(550, 50, groq_120b, 90)
+    first_reserve = calculate_cost_micro_inr(550, 50, dearest, 90)
     groq_small2 = _SchemaMockAdapter("groq", ["invalid"], usage_per_call=(500, 100))
     app2 = create_app(
         settings=Settings(free_tier_only=True),

@@ -53,6 +53,17 @@ models:
     extra_params:
       reasoning_effort: "low" # hidden reasoning counts against max_tokens
 
+  # A preview model, so Groq may remove it. Its price makes it one of the last choices.
+  # Rank 1 keeps it out of the cache's "same question?" check, where it was never measured.
+  - id: "qwen/qwen3.8-27b"
+    provider: "groq"
+    input_usd_per_1m: 0.80
+    output_usd_per_1m: 4.00
+    quality_rank: 1
+    default_ttft_ms: 400
+    extra_params:
+      reasoning_effort: "none"
+
   - id: "claude-haiku-5-5"
     provider: "anthropic"
     input_usd_per_1m: 0.10
@@ -73,7 +84,7 @@ models:
     extra_params: {}
 
   # OpenRouter picks an available free model per request, so quality and speed vary.
-  # Rank 0 keeps it last for "best"; zero price makes it first for "cheapest".
+  # Rank 0 makes it the last resort for every policy, even though it costs nothing.
   - id: "openrouter/free"
     provider: "openrouter"
     input_usd_per_1m: 0.00

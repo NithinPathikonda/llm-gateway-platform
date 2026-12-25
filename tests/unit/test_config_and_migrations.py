@@ -72,6 +72,7 @@ def test_models_yaml_and_registry_selection() -> None:
         "gemini-3.5-flash-lite",
         "openai/gpt-oss-20b",
         "openai/gpt-oss-120b",
+        "qwen/qwen3.8-27b",
         "claude-haiku-5-5",
         "claude-sonnet-5-6",
         "openrouter/free",
