@@ -102,7 +102,15 @@ curl http://localhost:8000/v1/chat/completions \
   -d '{"model": "auto", "prompt": {"name": "refund-classifier", "variables": {"message": "My order never arrived"}}}'
 ```
 
-**Run an eval.** Open `/admin/evals` and compare versions 1 and 2 of `refund-classifier` on the `refund-messages` dataset. Both are included. In one real run on 20 questions, version 2 scored 100% on Gemini and 85% on Groq; version 1 scored 40% and 30%.
+**Run an eval.** Open `/admin/evals` and compare versions 1 and 2 of `refund-classifier` on the `refund-messages` dataset. Both are included. Results of our real runs, with 20 questions each:
+
+| Model | Version 1 | Version 2 |
+|---|---:|---:|
+| Gemini 3.5 Flash Lite, local run | 40% | 100% |
+| Gemini 3.5 Flash Lite, live run | 40% | 80% |
+| Groq `gpt-oss-120b`, local run | 30% | 85% |
+
+The same prompt and model scored 100% once and 80% once, because models can answer differently each time. All four live mistakes were orders above ₹1,000 that should go to a person. This is why the refund agent checks that rule in code and does not trust the model with it.
 
 **Ask from an AI client.** Any MCP client that supports Streamable HTTP and custom headers can connect:
 
