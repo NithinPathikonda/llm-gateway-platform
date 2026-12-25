@@ -8,8 +8,10 @@ One API for calling many LLM providers. Apps send OpenAI-style requests to this 
 
 - `POST /v1/chat/completions`, plain and streaming, including tool calls
 - `GET /v1/models`
-- Team API keys, stored only as hashes
-- Adapters for OpenAI-compatible providers and for Anthropic's own API
+- Team API keys, stored only as hashes, with cached per-team routes
+- Adapters for OpenAI-compatible providers (Gemini, Groq, OpenRouter) and Anthropic's native API
+- Routing (`cheapest`, `fastest`, `best`), retries with jitter, fallback, atomic Lua circuit breaker, and `X-Tomato-Chaos`
+- Per-key RPM sliding-window rate limits, atomic IST monthly rupee/token budgets with reserve/settle, exact `Decimal` micro-rupee accounting, daily cap on paid providers (`PLATFORM_DAILY_CAP_INR`), and in-memory backup limits when Redis is unavailable
 - One consistent JSON error format
 - Test hooks that create a team and an API key
 

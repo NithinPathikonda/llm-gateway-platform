@@ -25,6 +25,8 @@ from fastapi.responses import JSONResponse
 
 from gateway.auth import KeyAuthenticator
 from gateway.breaker import CircuitBreaker
+from gateway.budget import BudgetManager
+from gateway.limits import RateLimiter
 from gateway.pipeline import build_provider_adapters, handle_chat_completions
 from gateway.providers.base import ProviderAdapter, create_provider_http_client
 from gateway.proxy import proxy_to_control
@@ -46,6 +48,8 @@ def create_app(
     providers: dict[str, ProviderAdapter] | None = None,
     model_registry: ModelRegistry | None = None,
     breaker: CircuitBreaker | None = None,
+    rate_limiter: RateLimiter | None = None,
+    budget_manager: BudgetManager | None = None,
     sleep_fn: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     rng_fn: Callable[[], float] = random.random,
 ) -> FastAPI:
@@ -69,7 +73,8 @@ def create_app(
 
         A Postgres or Redis failure here is logged but does not stop startup, so the
         service can still answer /healthz and report what is wrong. Any in-flight
-        background tasks (breaker/TTFT writes) are drained before closing Redis.
+        background tasks (breaker, TTFT, and budget settlement writes) are drained
+        before closing Redis.
         """
         app.state.settings = cfg
         app.state.registry = registry
@@ -95,6 +100,18 @@ def create_app(
 
         app.state.breaker = (
             breaker if breaker is not None else CircuitBreaker(app.state.redis)
+        )
+        app.state.rate_limiter = (
+            rate_limiter if rate_limiter is not None else RateLimiter(app.state.redis)
+        )
+        app.state.budget_manager = (
+            budget_manager
+            if budget_manager is not None
+            else BudgetManager(
+                app.state.redis,
+                db_pool=app.state.db_pool,
+                platform_daily_cap_inr=cfg.platform_daily_cap_inr,
+            )
         )
         app.state.providers = (
             providers
@@ -131,6 +148,7 @@ def create_app(
         if owns_db and app.state.db_pool is None:
             try:
                 app.state.db_pool = await create_db_pool(cfg)
+                app.state.budget_manager.set_db_pool(app.state.db_pool)
             except Exception:  # noqa: BLE001
                 app.state.db_pool = None
 
@@ -188,6 +206,9 @@ def create_app(
             adapters=app.state.providers,
             redis_client=app.state.redis,
             breaker=app.state.breaker,
+            rate_limiter=app.state.rate_limiter,
+            budget_manager=app.state.budget_manager,
+            usd_inr=cfg.usd_inr,
             request_start=request_start,
             redis_state=redis_state,
             background_tasks=app.state.background_tasks,

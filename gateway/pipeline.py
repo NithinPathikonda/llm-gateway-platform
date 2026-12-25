@@ -1,11 +1,12 @@
-"""Handles one chat completion from model selection to the final response byte.
+"""Handles one chat completion from rate-limit and budget checks to the final response byte.
 
-Steps: resolve the team route and candidate order, apply chaos and circuit-breaker
-checks, retry and fall back across providers within one 90-second shared deadline,
-then return JSON or a stream of server-sent events (SSE).
+Steps: enforce per-key RPM rate limits, resolve the team route and candidate order,
+reserve monthly team rupee/token budget before calling any provider, apply chaos,
+platform daily cap (for paid providers), circuit-breaker checks, retry and fallback
+within one 90-second shared deadline, settle exact spend once in ``finally``, and
+return JSON or a stream of server-sent events (SSE).
 
-Not built yet: rate limits, budgets, guardrails, semantic cache and tracing. See
-CHECKLIST.md for progress.
+Not built yet: guardrails, semantic cache and tracing. See CHECKLIST.md for progress.
 """
 
 from __future__ import annotations
@@ -24,12 +25,15 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from gateway.auth import AuthContext
 from gateway.breaker import BreakerDecision, CircuitBreaker, should_count_error
+from gateway.budget import BudgetManager, Reservation
+from gateway.limits import RateLimiter
 from gateway.providers.anthropic import AnthropicAdapter
 from gateway.providers.base import (
     TOTAL_TIMEOUT_S,
     ProviderAdapter,
     ProviderError,
     StreamChunk,
+    Usage,
     chunk_has_content,
 )
 from gateway.providers.openai_compat import OpenAICompatAdapter
@@ -41,7 +45,14 @@ from gateway.router import (
     record_ttft,
     resolve_route,
 )
-from shared.config import Settings
+from gateway.usage import (
+    calculate_cost_micro_inr,
+    extract_plain_output,
+    reserve_input_tokens_upper_bound,
+    resolve_output_cap,
+    resolve_usage,
+)
+from shared.config import PAID_PROVIDERS, Settings
 from shared.models import ModelConfig, ModelRegistry
 from shared.schemas import APIError, ChatCompletionRequest, error_payload
 
@@ -182,6 +193,41 @@ def _backoff_seconds(
     return max(0.0, rng_fn() * (0.2 * (2**attempt)))
 
 
+def _accumulate_stream_chunk(
+    chunk: StreamChunk,
+    text_parts: list[str],
+    tool_calls_by_idx: dict[int, dict[str, str]],
+) -> Usage | None:
+    """Extract text, tool-call fragments, and latest reported usage from one stream chunk."""
+    choices = chunk.data.get("choices")
+    if isinstance(choices, list):
+        for choice in choices:
+            if not isinstance(choice, dict):
+                continue
+            delta = choice.get("delta")
+            if not isinstance(delta, dict):
+                continue
+            # Providers bill hidden reasoning as output, so count it as well as the answer.
+            for field in ("content", "reasoning", "reasoning_content"):
+                text = delta.get(field)
+                if isinstance(text, str) and text:
+                    text_parts.append(text)
+            tcs = delta.get("tool_calls")
+            if isinstance(tcs, list):
+                for tc in tcs:
+                    if not isinstance(tc, dict):
+                        continue
+                    idx = int(tc.get("index", 0))
+                    entry = tool_calls_by_idx.setdefault(idx, {"name": "", "arguments": ""})
+                    fn = tc.get("function")
+                    if isinstance(fn, dict):
+                        if fn.get("name"):
+                            entry["name"] = str(fn["name"])
+                        if fn.get("arguments"):
+                            entry["arguments"] += str(fn["arguments"])
+    return chunk.usage
+
+
 async def handle_chat_completions(
     *,
     raw_request: Request,
@@ -191,13 +237,16 @@ async def handle_chat_completions(
     adapters: dict[str, ProviderAdapter],
     redis_client: Any = None,
     breaker: CircuitBreaker | None = None,
+    rate_limiter: RateLimiter | None = None,
+    budget_manager: BudgetManager | None = None,
+    usd_inr: int = 90,
     request_start: float | None = None,
     redis_state: dict[str, bool] | None = None,
     background_tasks: set[asyncio.Task[Any]] | None = None,
     sleep_fn: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     rng_fn: Callable[[], float] = random.random,
 ) -> Response:
-    """Run one chat completion with routing, retries, circuit breaker, chaos, and fallback.
+    """Run one chat completion with rate limits, budget reserve/settle, routing, and fallback.
 
     Streaming waits for the first real content before sending HTTP 200. Until then a
     provider failure closes that stream and falls back to the next candidate. Once HTTP
@@ -205,8 +254,9 @@ async def handle_chat_completions(
     event and the stream ends without ``[DONE]``.
 
     ``X-Tomato-Overhead-Ms`` is the gateway's own time: total elapsed time minus
-    provider waits and retry backoff sleeps. Recording outcomes (breaker success/TTFT)
-    runs in tracked background tasks so it never delays the response or ``[DONE]``.
+    provider waits and retry backoff sleeps. Outcome writes (breaker, TTFT, budget
+    settlement) run in tracked background tasks so they never delay the response or
+    ``[DONE]`` and cannot be aborted by client cancellation.
     """
     req_start = request_start if request_start is not None else time.perf_counter()
     deadline = time.monotonic() + TOTAL_TIMEOUT_S
@@ -218,12 +268,24 @@ async def handle_chat_completions(
         set(registry.providers.keys()),
     )
 
+    active_redis_state = redis_state if redis_state is not None else {"ok": True}
     active_breaker = breaker if breaker is not None else CircuitBreaker(redis_client)
-    redis_healthy = redis_state.get("ok", True) if redis_state is not None else True
+    active_limiter = rate_limiter if rate_limiter is not None else RateLimiter(redis_client)
+    active_budget = budget_manager if budget_manager is not None else BudgetManager(redis_client)
+
+    # 1. Per-key RPM rate limit (runs right after auth, before routing/budget/providers).
+    await active_limiter.check(
+        auth_ctx.key_id,
+        auth_ctx.rpm,
+        redis_state=active_redis_state,
+    )
+
     route, requested_model = resolve_route(body.model, auth_ctx, registry)
     ttft_map: dict[tuple[str, str], float] = {}
-    if route.policy == "fastest" and redis_healthy:
-        ttft_map, redis_healthy = await fetch_ttft_map(redis_client, registry)
+    if route.policy == "fastest" and active_redis_state.get("ok", True):
+        ttft_map, ttft_ok = await fetch_ttft_map(redis_client, registry)
+        if not ttft_ok:
+            active_redis_state["ok"] = False
     candidates = build_candidate_order(route, requested_model, registry, ttft_map)
 
     if not candidates:
@@ -245,9 +307,46 @@ async def handle_chat_completions(
     req_dict: dict[str, Any] = body.model_dump(exclude_none=True)
     include_usage = bool(body.stream_options and body.stream_options.include_usage)
 
+    # 2. Output cap & reservation upper bounds.
+    output_cap, apply_default_cap = resolve_output_cap(req_dict)
+    if apply_default_cap:
+        req_dict["max_tokens"] = output_cap
+
+    try:
+        reserve_in_tokens = reserve_input_tokens_upper_bound(req_dict)
+    except UnicodeEncodeError as exc:
+        # Half of an emoji, for example. No provider could accept it either.
+        raise APIError(400, "invalid_request", "Request contains invalid Unicode text.") from exc
+    reserve_total_tokens = reserve_in_tokens + output_cap
+
+    # Price reservation at the most expensive USABLE candidate (allowed by route,
+    # configured adapter, and not failed by chaos).
+    usable_candidates = [
+        c for c in candidates if c.provider in adapters and c.provider != chaos_provider
+    ]
+    if usable_candidates:
+        reserve_inr = max(
+            calculate_cost_micro_inr(reserve_in_tokens, output_cap, m, usd_inr)
+            for m in usable_candidates
+        )
+    else:
+        reserve_inr = 0
+
+    # 3. Reserve team budget before calling any provider.
+    team_reservation = await active_budget.reserve_team_budget(
+        team_id=auth_ctx.team_id,
+        budget_micro_inr=auth_ctx.budget_micro_inr,
+        token_budget=auth_ctx.token_budget,
+        reserve_inr=reserve_inr,
+        reserve_tok=reserve_total_tokens,
+        redis_state=active_redis_state,
+    )
+
     excluded_wait_s = 0.0
     failure_reasons: list[str] = []
     open_breaker_candidates: list[tuple[int, ModelConfig]] = []
+    handed_to_stream = False
+    team_settled = False
 
     def spawn_bg(coro: Coroutine[Any, Any, Any]) -> None:
         """Run non-blocking outcome writes in a tracked task drained on shutdown."""
@@ -257,12 +356,11 @@ async def handle_chat_completions(
             task.add_done_callback(background_tasks.discard)
 
     async def safe_record_success(cand: ModelConfig, dec: BreakerDecision) -> None:
-        nonlocal redis_healthy
-        if not redis_healthy:
+        if not active_redis_state.get("ok", True):
             return
         state, _ = await active_breaker.record_success(cand.provider, cand.id, decision=dec)
         if state == "bypassed" and redis_client is not None and hasattr(redis_client, "register_script"):
-            redis_healthy = False
+            active_redis_state["ok"] = False
 
     async def safe_record_failure(
         cand: ModelConfig,
@@ -272,8 +370,7 @@ async def handle_chat_completions(
         team_id: int | None = None,
         is_chaos: bool = False,
     ) -> None:
-        nonlocal redis_healthy
-        if not redis_healthy:
+        if not active_redis_state.get("ok", True):
             return
         state, _ = await active_breaker.record_failure(
             cand.provider,
@@ -284,345 +381,488 @@ async def handle_chat_completions(
             is_chaos=is_chaos,
         )
         if state == "bypassed" and redis_client is not None and hasattr(redis_client, "register_script"):
-            redis_healthy = False
+            active_redis_state["ok"] = False
 
     async def safe_record_ttft(cand: ModelConfig, ttft_ms: float) -> None:
-        nonlocal redis_healthy
-        if not redis_healthy:
+        if not active_redis_state.get("ok", True):
             return
         ok = await record_ttft(redis_client, cand.provider, cand.id, ttft_ms)
         if not ok:
-            redis_healthy = False
+            active_redis_state["ok"] = False
 
     async def try_candidate(
         candidate: ModelConfig,
         decision: BreakerDecision,
         *,
+        platform_res: Reservation | None = None,
         allow_retry: bool = True,
         has_more_candidates: bool = False,
     ) -> Response | None:
-        nonlocal excluded_wait_s
+        nonlocal excluded_wait_s, handed_to_stream, team_settled
         adapter = adapters[candidate.provider]
         max_attempts = MAX_ATTEMPTS_PER_MODEL if allow_retry else 1
+        platform_settled = False
 
-        for attempt in range(max_attempts):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                await active_breaker.release_probe(
-                    candidate.provider, candidate.id, decision=decision
-                )
+        try:
+            for attempt in range(max_attempts):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    await active_breaker.release_probe(
+                        candidate.provider, candidate.id, decision=decision
+                    )
+                    failure_reasons.append(
+                        f"{candidate.provider}/{candidate.id}: request deadline exceeded"
+                    )
+                    return None
+
+                if not body.stream:
+                    attempt_timeout = (
+                        min(remaining, PLAIN_ATTEMPT_CAP_S) if has_more_candidates else remaining
+                    )
+                    wait_start = time.perf_counter()
+                    try:
+                        async with asyncio.timeout(attempt_timeout):
+                            result = await adapter.complete(req_dict, candidate)
+                    except asyncio.CancelledError:
+                        await active_breaker.release_probe(
+                            candidate.provider, candidate.id, decision=decision
+                        )
+                        raise
+                    except TimeoutError:
+                        excluded_wait_s += time.perf_counter() - wait_start
+                        exc = ProviderError(
+                            "timeout",
+                            provider=candidate.provider,
+                            message="plain attempt timed out",
+                        )
+                    except ProviderError as err:
+                        excluded_wait_s += time.perf_counter() - wait_start
+                        exc = err
+                    else:
+                        excluded_wait_s += time.perf_counter() - wait_start
+                        out_text, out_tcs = extract_plain_output(result.payload)
+                        final_usage, _estimated = resolve_usage(
+                            result.usage,
+                            request_dict=req_dict,
+                            output_text=out_text,
+                            output_tool_calls=out_tcs,
+                            truncated=False,
+                        )
+                        actual_inr = calculate_cost_micro_inr(
+                            final_usage.prompt_tokens,
+                            final_usage.completion_tokens,
+                            candidate,
+                            usd_inr,
+                        )
+                        actual_tok = final_usage.total_tokens
+
+                        team_settled = True
+                        spawn_bg(
+                            active_budget.settle(
+                                team_reservation,
+                                actual_inr=actual_inr,
+                                actual_tok=actual_tok,
+                            )
+                        )
+                        if platform_res is not None:
+                            platform_settled = True
+                            spawn_bg(
+                                active_budget.settle(
+                                    platform_res,
+                                    actual_inr=actual_inr,
+                                    actual_tok=actual_tok,
+                                )
+                            )
+                        if active_redis_state.get("ok", True):
+                            spawn_bg(safe_record_success(candidate, decision))
+
+                        overhead_ms = max(
+                            0, int(((time.perf_counter() - req_start) - excluded_wait_s) * 1000)
+                        )
+                        headers = _tomato_headers(
+                            trace_id=trace_id,
+                            provider=result.provider,
+                            model_id=result.model,
+                            cache_status=cache_status,
+                            fallback=(candidate.id != first_choice_id),
+                            overhead_ms=overhead_ms,
+                        )
+                        return JSONResponse(status_code=200, content=result.payload, headers=headers)
+                else:
+                    upstream = adapter.stream(req_dict, candidate)
+                    buffered: list[StreamChunk] = []
+                    ttft_start = time.perf_counter()
+                    exc: ProviderError | None = None
+
+                    try:
+                        while True:
+                            step_remaining = deadline - time.monotonic()
+                            if step_remaining <= 0:
+                                raise TimeoutError
+                            wait_start = time.perf_counter()
+                            try:
+                                async with asyncio.timeout(step_remaining):
+                                    chunk = await anext(upstream)
+                            finally:
+                                excluded_wait_s += time.perf_counter() - wait_start
+                            buffered.append(chunk)
+                            if chunk_has_content(chunk):
+                                break
+                    except asyncio.CancelledError:
+                        await upstream.aclose()
+                        await active_breaker.release_probe(
+                            candidate.provider, candidate.id, decision=decision
+                        )
+                        raise
+                    except StopAsyncIteration:
+                        await upstream.aclose()
+                        exc = ProviderError(
+                            "stream_error",
+                            provider=candidate.provider,
+                            message="stream closed before emitting content",
+                        )
+                    except TimeoutError:
+                        await upstream.aclose()
+                        exc = ProviderError(
+                            "timeout",
+                            provider=candidate.provider,
+                            message="request deadline exceeded",
+                        )
+                    except ProviderError as err:
+                        await upstream.aclose()
+                        exc = err
+                    except Exception:
+                        await upstream.aclose()
+                        await active_breaker.release_probe(
+                            candidate.provider, candidate.id, decision=decision
+                        )
+                        raise
+                    else:
+                        ttft_ms = (time.perf_counter() - ttft_start) * 1000.0
+                        if active_redis_state.get("ok", True):
+                            spawn_bg(safe_record_ttft(candidate, ttft_ms))
+                        overhead_ms = max(
+                            0, int(((time.perf_counter() - req_start) - excluded_wait_s) * 1000)
+                        )
+                        headers = _tomato_headers(
+                            trace_id=trace_id,
+                            provider=candidate.provider,
+                            model_id=candidate.id,
+                            cache_status=cache_status,
+                            fallback=(candidate.id != first_choice_id),
+                            overhead_ms=overhead_ms,
+                        )
+
+                        handed_to_stream = True
+                        platform_settled = True  # Ownership transferred to event_stream().
+
+                        async def event_stream(
+                            _upstream: AsyncIterator[StreamChunk] = upstream,
+                            _buffered: list[StreamChunk] = buffered,
+                            _candidate: ModelConfig = candidate,
+                            _decision: BreakerDecision = decision,
+                            _platform_res: Reservation | None = platform_res,
+                        ) -> AsyncIterator[str]:
+                            """Send the held-back chunks, then relay the rest as they arrive.
+
+                            Closes the provider connection however the stream ends, including
+                            when the client disconnects, and settles budget in a background
+                            task so [DONE] is never delayed and cancellation cannot skip it.
+                            """
+                            outcome_recorded = False
+                            completed_cleanly = False
+                            last_usage: Usage | None = None
+                            text_parts: list[str] = []
+                            tool_calls_by_idx: dict[int, dict[str, str]] = {}
+
+                            try:
+                                for buffered_chunk in _buffered:
+                                    u = _accumulate_stream_chunk(
+                                        buffered_chunk, text_parts, tool_calls_by_idx
+                                    )
+                                    if u is not None:
+                                        last_usage = u
+                                    if _should_forward_chunk(buffered_chunk, include_usage):
+                                        yield f"data: {json.dumps(buffered_chunk.data)}\n\n"
+
+                                while True:
+                                    if await raw_request.is_disconnected():
+                                        break
+                                    rem = deadline - time.monotonic()
+                                    if rem <= 0:
+                                        if active_redis_state.get("ok", True):
+                                            spawn_bg(safe_record_failure(_candidate, _decision))
+                                        outcome_recorded = True
+                                        err = error_payload(
+                                            message=f"Provider {_candidate.provider} timed out mid-stream.",
+                                            code="all_providers_failed",
+                                            error_type="server_error",
+                                        )
+                                        yield f"data: {json.dumps(err)}\n\n"
+                                        break
+                                    try:
+                                        async with asyncio.timeout(rem):
+                                            chunk = await anext(_upstream)
+                                    except StopAsyncIteration:
+                                        completed_cleanly = True
+                                        if active_redis_state.get("ok", True):
+                                            spawn_bg(safe_record_success(_candidate, _decision))
+                                        outcome_recorded = True
+                                        yield "data: [DONE]\n\n"
+                                        break
+                                    except TimeoutError:
+                                        if active_redis_state.get("ok", True):
+                                            spawn_bg(safe_record_failure(_candidate, _decision))
+                                        outcome_recorded = True
+                                        err = error_payload(
+                                            message=f"Provider {_candidate.provider} timed out mid-stream.",
+                                            code="all_providers_failed",
+                                            error_type="server_error",
+                                        )
+                                        yield f"data: {json.dumps(err)}\n\n"
+                                        break
+                                    except ProviderError as stream_err:
+                                        if should_count_error(stream_err):
+                                            if active_redis_state.get("ok", True):
+                                                spawn_bg(
+                                                    safe_record_failure(
+                                                        _candidate,
+                                                        _decision,
+                                                        retry_after_s=stream_err.retry_after,
+                                                    )
+                                                )
+                                            outcome_recorded = True
+                                        err = error_payload(
+                                            message=(
+                                                f"Provider {stream_err.provider} failed mid-stream: "
+                                                f"{stream_err.message}"
+                                            ),
+                                            code="all_providers_failed",
+                                            error_type="server_error",
+                                        )
+                                        yield f"data: {json.dumps(err)}\n\n"
+                                        break
+
+                                    u = _accumulate_stream_chunk(
+                                        chunk, text_parts, tool_calls_by_idx
+                                    )
+                                    if u is not None:
+                                        last_usage = u
+                                    if _should_forward_chunk(chunk, include_usage):
+                                        yield f"data: {json.dumps(chunk.data)}\n\n"
+                            except asyncio.CancelledError:
+                                raise
+                            finally:
+                                # Settle before closing: a disconnect can cancel the close.
+                                out_tcs = [
+                                    {"function": tc} for _, tc in sorted(tool_calls_by_idx.items())
+                                ]
+                                final_usage, _estimated = resolve_usage(
+                                    last_usage,
+                                    request_dict=req_dict,
+                                    output_text="".join(text_parts),
+                                    output_tool_calls=out_tcs,
+                                    truncated=(not completed_cleanly),
+                                )
+                                actual_inr = calculate_cost_micro_inr(
+                                    final_usage.prompt_tokens,
+                                    final_usage.completion_tokens,
+                                    _candidate,
+                                    usd_inr,
+                                )
+                                actual_tok = final_usage.total_tokens
+                                spawn_bg(
+                                    active_budget.settle(
+                                        team_reservation,
+                                        actual_inr=actual_inr,
+                                        actual_tok=actual_tok,
+                                    )
+                                )
+                                if _platform_res is not None:
+                                    spawn_bg(
+                                        active_budget.settle(
+                                            _platform_res,
+                                            actual_inr=actual_inr,
+                                            actual_tok=actual_tok,
+                                        )
+                                    )
+                                if not outcome_recorded and active_redis_state.get("ok", True):
+                                    spawn_bg(
+                                        active_breaker.release_probe(
+                                            _candidate.provider,
+                                            _candidate.id,
+                                            decision=_decision,
+                                        )
+                                    )
+                                await _upstream.aclose()
+
+                        return StreamingResponse(
+                            event_stream(),
+                            status_code=200,
+                            media_type="text/event-stream",
+                            headers=headers,
+                        )
+
+                # Handle ProviderError raised during plain call or before first stream content.
+                assert exc is not None
+                if exc.kind == "bad_request":
+                    if active_redis_state.get("ok", True):
+                        spawn_bg(
+                            active_breaker.release_probe(
+                                candidate.provider, candidate.id, decision=decision
+                            )
+                        )
+                    raise provider_error_to_api_error(exc)
+
+                if should_count_error(exc):
+                    await safe_record_failure(
+                        candidate,
+                        decision,
+                        retry_after_s=exc.retry_after,
+                    )
+
+                if _should_retry_error(exc, attempt, decision):
+                    delay = _backoff_seconds(exc, attempt, rng_fn)
+                    rem_after = deadline - time.monotonic()
+                    if rem_after > 0:
+                        sleep_time = min(delay, rem_after)
+                        if sleep_time > 0:
+                            t_sleep = time.perf_counter()
+                            await sleep_fn(sleep_time)
+                            excluded_wait_s += time.perf_counter() - t_sleep
+                        continue
+
                 failure_reasons.append(
-                    f"{candidate.provider}/{candidate.id}: request deadline exceeded"
+                    f"{candidate.provider}/{candidate.id}: {exc.kind} ({exc.message})"
                 )
                 return None
 
-            if not body.stream:
-                # Cap each plain attempt at 45 s while another usable candidate remains;
-                # the last candidate gets all remaining time.
-                attempt_timeout = (
-                    min(remaining, PLAIN_ATTEMPT_CAP_S) if has_more_candidates else remaining
+            return None
+        finally:
+            if platform_res is not None and not platform_settled:
+                spawn_bg(active_budget.settle(platform_res, actual_inr=0, actual_tok=0))
+
+    async def reserve_paid_if_needed(candidate: ModelConfig) -> tuple[bool, Reservation | None]:
+        """Reserve platform daily cap before calling a paid provider. Returns (allowed, res)."""
+        if candidate.provider not in PAID_PROVIDERS:
+            return True, None
+        if not active_redis_state.get("ok", True):
+            failure_reasons.append(
+                f"{candidate.provider}/{candidate.id}: paid provider skipped (Redis unavailable)"
+            )
+            return False, None
+        cand_reserve_inr = calculate_cost_micro_inr(
+            reserve_in_tokens, output_cap, candidate, usd_inr
+        )
+        res = await active_budget.reserve_platform_cap(
+            reserve_inr=cand_reserve_inr,
+            redis_state=active_redis_state,
+        )
+        if res is None:
+            reason = (
+                "paid provider skipped (Redis unavailable)"
+                if not active_redis_state.get("ok", True)
+                else "platform daily cap reached"
+            )
+            failure_reasons.append(f"{candidate.provider}/{candidate.id}: {reason}")
+            return False, None
+        return True, res
+
+    try:
+        for idx, candidate in enumerate(candidates):
+            if deadline - time.monotonic() <= 0:
+                failure_reasons.append(
+                    f"{candidate.provider}/{candidate.id}: request deadline exceeded"
                 )
-                wait_start = time.perf_counter()
-                try:
-                    async with asyncio.timeout(attempt_timeout):
-                        result = await adapter.complete(req_dict, candidate)
-                except asyncio.CancelledError:
-                    await active_breaker.release_probe(
-                        candidate.provider, candidate.id, decision=decision
+                break
+
+            if chaos_provider is not None and candidate.provider == chaos_provider:
+                if active_redis_state.get("ok", True):
+                    spawn_bg(
+                        safe_record_failure(
+                            candidate,
+                            team_id=auth_ctx.team_id,
+                            is_chaos=True,
+                        )
                     )
-                    raise
-                except TimeoutError:
-                    excluded_wait_s += time.perf_counter() - wait_start
-                    exc = ProviderError(
-                        "timeout",
-                        provider=candidate.provider,
-                        message="plain attempt timed out",
-                    )
-                except ProviderError as err:
-                    excluded_wait_s += time.perf_counter() - wait_start
-                    exc = err
-                else:
-                    excluded_wait_s += time.perf_counter() - wait_start
-                    # Do not delay the response while recording breaker success.
-                    # TTFT is recorded only for streaming calls, not plain calls.
-                    if redis_healthy:
-                        spawn_bg(safe_record_success(candidate, decision))
-                    overhead_ms = max(
-                        0, int(((time.perf_counter() - req_start) - excluded_wait_s) * 1000)
-                    )
-                    headers = _tomato_headers(
-                        trace_id=trace_id,
-                        provider=result.provider,
-                        model_id=result.model,
-                        cache_status=cache_status,
-                        fallback=(candidate.id != first_choice_id),
-                        overhead_ms=overhead_ms,
-                    )
-                    return JSONResponse(status_code=200, content=result.payload, headers=headers)
+                failure_reasons.append(f"{candidate.provider}/{candidate.id}: chaos fail-provider")
+                continue
+
+            if candidate.provider not in adapters:
+                failure_reasons.append(
+                    f"{candidate.provider}/{candidate.id}: provider not configured"
+                )
+                continue
+
+            if active_redis_state.get("ok", True):
+                decision = await active_breaker.check(
+                    candidate.provider, candidate.id, is_chaos=False
+                )
+                if decision.redis_failed:
+                    active_redis_state["ok"] = False
             else:
-                upstream = adapter.stream(req_dict, candidate)
-                buffered: list[StreamChunk] = []
-                ttft_start = time.perf_counter()
-                exc: ProviderError | None = None
+                decision = BreakerDecision(allowed=True, state="bypassed")
 
-                try:
-                    while True:
-                        step_remaining = deadline - time.monotonic()
-                        if step_remaining <= 0:
-                            raise TimeoutError
-                        wait_start = time.perf_counter()
-                        try:
-                            async with asyncio.timeout(step_remaining):
-                                chunk = await anext(upstream)
-                        finally:
-                            excluded_wait_s += time.perf_counter() - wait_start
-                        buffered.append(chunk)
-                        if chunk_has_content(chunk):
-                            break
-                except asyncio.CancelledError:
-                    await upstream.aclose()
-                    await active_breaker.release_probe(
-                        candidate.provider, candidate.id, decision=decision
-                    )
-                    raise
-                except StopAsyncIteration:
-                    await upstream.aclose()
-                    exc = ProviderError(
-                        "stream_error",
-                        provider=candidate.provider,
-                        message="stream closed before emitting content",
-                    )
-                except TimeoutError:
-                    await upstream.aclose()
-                    exc = ProviderError(
-                        "timeout",
-                        provider=candidate.provider,
-                        message="request deadline exceeded",
-                    )
-                except ProviderError as err:
-                    await upstream.aclose()
-                    exc = err
-                except Exception:
-                    await upstream.aclose()
-                    await active_breaker.release_probe(
-                        candidate.provider, candidate.id, decision=decision
-                    )
-                    raise
-                else:
-                    ttft_ms = (time.perf_counter() - ttft_start) * 1000.0
-                    if redis_healthy:
-                        spawn_bg(safe_record_ttft(candidate, ttft_ms))
-                    overhead_ms = max(
-                        0, int(((time.perf_counter() - req_start) - excluded_wait_s) * 1000)
-                    )
-                    headers = _tomato_headers(
-                        trace_id=trace_id,
-                        provider=candidate.provider,
-                        model_id=candidate.id,
-                        cache_status=cache_status,
-                        fallback=(candidate.id != first_choice_id),
-                        overhead_ms=overhead_ms,
-                    )
+            if not decision.allowed:
+                open_breaker_candidates.append((decision.open_until_ms, candidate))
+                failure_reasons.append(
+                    f"{candidate.provider}/{candidate.id}: circuit breaker {decision.state}"
+                )
+                continue
 
-                    async def event_stream(
-                        _upstream: AsyncIterator[StreamChunk] = upstream,
-                        _buffered: list[StreamChunk] = buffered,
-                        _candidate: ModelConfig = candidate,
-                        _decision: BreakerDecision = decision,
-                    ) -> AsyncIterator[str]:
-                        """Send the held-back chunks, then relay the rest as they arrive.
-
-                        Closes the provider connection however the stream ends, including
-                        when the client disconnects, so we do not keep paying for unread
-                        tokens. Outcome writes run in background tasks so [DONE] is never
-                        delayed by Redis.
-                        """
-                        outcome_recorded = False
-                        try:
-                            for buffered_chunk in _buffered:
-                                if _should_forward_chunk(buffered_chunk, include_usage):
-                                    yield f"data: {json.dumps(buffered_chunk.data)}\n\n"
-
-                            while True:
-                                if await raw_request.is_disconnected():
-                                    break
-                                rem = deadline - time.monotonic()
-                                if rem <= 0:
-                                    if redis_healthy:
-                                        spawn_bg(safe_record_failure(_candidate, _decision))
-                                    outcome_recorded = True
-                                    err = error_payload(
-                                        message=f"Provider {_candidate.provider} timed out mid-stream.",
-                                        code="all_providers_failed",
-                                        error_type="server_error",
-                                    )
-                                    yield f"data: {json.dumps(err)}\n\n"
-                                    break
-                                try:
-                                    async with asyncio.timeout(rem):
-                                        chunk = await anext(_upstream)
-                                except StopAsyncIteration:
-                                    if redis_healthy:
-                                        spawn_bg(safe_record_success(_candidate, _decision))
-                                    outcome_recorded = True
-                                    yield "data: [DONE]\n\n"
-                                    break
-                                except TimeoutError:
-                                    if redis_healthy:
-                                        spawn_bg(safe_record_failure(_candidate, _decision))
-                                    outcome_recorded = True
-                                    err = error_payload(
-                                        message=f"Provider {_candidate.provider} timed out mid-stream.",
-                                        code="all_providers_failed",
-                                        error_type="server_error",
-                                    )
-                                    yield f"data: {json.dumps(err)}\n\n"
-                                    break
-                                except ProviderError as stream_err:
-                                    if should_count_error(stream_err):
-                                        if redis_healthy:
-                                            spawn_bg(
-                                                safe_record_failure(
-                                                    _candidate,
-                                                    _decision,
-                                                    retry_after_s=stream_err.retry_after,
-                                                )
-                                            )
-                                        outcome_recorded = True
-                                    err = error_payload(
-                                        message=(
-                                            f"Provider {stream_err.provider} failed mid-stream: "
-                                            f"{stream_err.message}"
-                                        ),
-                                        code="all_providers_failed",
-                                        error_type="server_error",
-                                    )
-                                    yield f"data: {json.dumps(err)}\n\n"
-                                    break
-
-                                if _should_forward_chunk(chunk, include_usage):
-                                    yield f"data: {json.dumps(chunk.data)}\n\n"
-                        except asyncio.CancelledError:
-                            raise
-                        finally:
-                            await _upstream.aclose()
-                            if not outcome_recorded and redis_healthy:
-                                # Client disconnected mid-probe: release lock without counting failure.
-                                spawn_bg(
-                                    active_breaker.release_probe(
-                                        _candidate.provider,
-                                        _candidate.id,
-                                        decision=_decision,
-                                    )
-                                )
-
-                    return StreamingResponse(
-                        event_stream(),
-                        status_code=200,
-                        media_type="text/event-stream",
-                        headers=headers,
-                    )
-
-            # Handle ProviderError raised during plain call or before first stream content.
-            assert exc is not None
-            if exc.kind == "bad_request":
-                # 400/422 request error: never retry, never fall back, never count in breaker.
-                if redis_healthy:
+            paid_ok, platform_res = await reserve_paid_if_needed(candidate)
+            if not paid_ok:
+                if active_redis_state.get("ok", True):
                     spawn_bg(
                         active_breaker.release_probe(
                             candidate.provider, candidate.id, decision=decision
                         )
                     )
-                raise provider_error_to_api_error(exc)
+                continue
 
-            if should_count_error(exc):
-                await safe_record_failure(
-                    candidate,
-                    decision,
-                    retry_after_s=exc.retry_after,
-                )
+            has_more = any(
+                c.provider in adapters and c.provider != chaos_provider
+                for c in candidates[idx + 1 :]
+            ) or bool(open_breaker_candidates)
 
-            if _should_retry_error(exc, attempt, decision):
-                delay = _backoff_seconds(exc, attempt, rng_fn)
-                rem_after = deadline - time.monotonic()
-                if rem_after > 0:
-                    sleep_time = min(delay, rem_after)
-                    if sleep_time > 0:
-                        t_sleep = time.perf_counter()
-                        await sleep_fn(sleep_time)
-                        excluded_wait_s += time.perf_counter() - t_sleep
-                    continue
-
-            failure_reasons.append(f"{candidate.provider}/{candidate.id}: {exc.kind} ({exc.message})")
-            return None
-
-        return None
-
-    for idx, candidate in enumerate(candidates):
-        if deadline - time.monotonic() <= 0:
-            failure_reasons.append(f"{candidate.provider}/{candidate.id}: request deadline exceeded")
-            break
-
-        if chaos_provider is not None and candidate.provider == chaos_provider:
-            if redis_healthy:
-                spawn_bg(
-                    safe_record_failure(
-                        candidate,
-                        team_id=auth_ctx.team_id,
-                        is_chaos=True,
-                    )
-                )
-            failure_reasons.append(f"{candidate.provider}/{candidate.id}: chaos fail-provider")
-            continue
-
-        if candidate.provider not in adapters:
-            failure_reasons.append(f"{candidate.provider}/{candidate.id}: provider not configured")
-            continue
-
-        if redis_healthy:
-            decision = await active_breaker.check(candidate.provider, candidate.id, is_chaos=False)
-            if decision.redis_failed:
-                redis_healthy = False
-        else:
-            decision = BreakerDecision(allowed=True, state="bypassed")
-
-        if not decision.allowed:
-            open_breaker_candidates.append((decision.open_until_ms, candidate))
-            failure_reasons.append(
-                f"{candidate.provider}/{candidate.id}: circuit breaker {decision.state}"
+            resp = await try_candidate(
+                candidate,
+                decision,
+                platform_res=platform_res,
+                allow_retry=True,
+                has_more_candidates=has_more,
             )
-            continue
+            if resp is not None:
+                return resp
 
-        has_more = any(
-            c.provider in adapters and c.provider != chaos_provider
-            for c in candidates[idx + 1 :]
-        ) or bool(open_breaker_candidates)
+        # Section 8: if all breakers are open, try the single one closest to recovery.
+        if open_breaker_candidates and deadline - time.monotonic() > 0:
+            open_breaker_candidates.sort(key=lambda item: item[0])
+            _until, recovery_candidate = open_breaker_candidates[0]
+            paid_ok, platform_res = await reserve_paid_if_needed(recovery_candidate)
+            if paid_ok:
+                resp = await try_candidate(
+                    recovery_candidate,
+                    BreakerDecision(allowed=True, state="forced_probe"),
+                    platform_res=platform_res,
+                    allow_retry=False,
+                    has_more_candidates=False,
+                )
+                if resp is not None:
+                    return resp
 
-        resp = await try_candidate(
-            candidate,
-            decision,
-            allow_retry=True,
-            has_more_candidates=has_more,
+        summary = "; ".join(failure_reasons) if failure_reasons else "no providers available"
+        raise APIError(
+            503,
+            "all_providers_failed",
+            f"All providers failed: {summary}",
         )
-        if resp is not None:
-            return resp
-
-    # Section 8: if all breakers are open, try the single one closest to recovery.
-    if open_breaker_candidates and deadline - time.monotonic() > 0:
-        open_breaker_candidates.sort(key=lambda item: item[0])
-        _until, recovery_candidate = open_breaker_candidates[0]
-        resp = await try_candidate(
-            recovery_candidate,
-            BreakerDecision(allowed=True, state="forced_probe"),
-            allow_retry=False,
-            has_more_candidates=False,
-        )
-        if resp is not None:
-            return resp
-
-    summary = "; ".join(failure_reasons) if failure_reasons else "no providers available"
-    raise APIError(
-        503,
-        "all_providers_failed",
-        f"All providers failed: {summary}",
-    )
+    finally:
+        if not handed_to_stream and not team_settled:
+            spawn_bg(
+                active_budget.settle(
+                    team_reservation,
+                    actual_inr=0,
+                    actual_tok=0,
+                )
+            )

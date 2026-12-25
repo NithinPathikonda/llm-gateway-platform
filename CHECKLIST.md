@@ -70,13 +70,13 @@ Unknown models currently use the cheapest configured model. Team policy arrives 
 
 | Item | Built | Live |
 |---|:-:|:-:|
-| Per-key requests per minute: with `rpm: 3`, the 4th call is 429 | ⬜ | ⬜ |
-| Per-team token and ₹ budgets | ⬜ | ⬜ |
-| 429s say the limit, the usage and when to retry or when it resets | ⬜ | ⬜ |
-| 50 parallel calls cannot overspend | ⬜ | ⬜ |
-| Recorded tokens equal the provider's counts | ⬜ | ⬜ |
-| Reservation settled after errors and disconnects | ⬜ | ⬜ |
-| Daily cap on real provider spend | ⬜ | ⬜ |
+| Per-key requests per minute: with `rpm: 3`, the 4th call is 429 | ✅ | ⬜ |
+| Per-team token and ₹ budgets | ✅ | ⬜ |
+| 429s say the limit, the usage and when to retry or when it resets | ✅ | ⬜ |
+| 50 parallel calls cannot overspend | ✅ | ⬜ |
+| Recorded tokens equal the provider's counts | ✅ | ⬜ |
+| Reservation settled after errors and disconnects | ✅ | ⬜ |
+| Daily cap on real provider spend | ✅ | ⬜ |
 
 ## M4: Guardrails (brief M5)
 
