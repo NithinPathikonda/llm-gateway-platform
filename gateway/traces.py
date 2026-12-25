@@ -46,7 +46,7 @@ INITIAL_RETRY_DELAY_S = 0.2
 MAX_RETRY_DELAY_S = 3.0
 
 _TRACE_GROUP_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
-_PLACEHOLDER_PREFIXES = ("[EMAIL]", "[PAN]", "[AADHAAR]", "[PHONE]")
+_PLACEHOLDER_PREFIXES = ("[EMAIL]", "[UPI]", "[CARD]", "[PAN]", "[AADHAAR]", "[PHONE]")
 
 # Closed set of short fixed outcome words for attempts[].outcome; raw upstream error
 # messages are never stored here.

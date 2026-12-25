@@ -37,6 +37,28 @@ _EMAIL_RE = re.compile(
     r"(?![A-Za-z0-9])"
 )
 
+# UPI IDs look like emails without a dot: "name@okaxis". The part after "@" is checked
+# against known payment handles, so other uses of "@" are left alone.
+_UPI_RE = re.compile(
+    r"(?<![A-Za-z0-9._-])"
+    r"[A-Za-z0-9._-]{2,64}@([A-Za-z]{2,20})"
+    r"(?![A-Za-z0-9_])(?![.-][A-Za-z0-9])"
+)
+_UPI_HANDLES = frozenset(
+    "ybl ibl axl paytm ptyes apl yapl rapl axisb fam jio airtel freecharge ikwik mbk slice"
+    " superyes yescred kotak barodampay indus federal rbl cnrb pnb boi dbs hsbc citi".split()
+)
+_UPI_HANDLE_ENDINGS = ("upi", "bank", "axis", "sbi", "icici", "hdfc")
+
+# 13 to 19 digits together, 4-4-4-4, or American Express 4-6-5. A checksum is tested too.
+_CARD_RE = re.compile(
+    r"(?<![A-Za-z0-9_+])(?=[2-6]|8[12])"
+    r"(?:[0-9]{13,19}"
+    r"|[0-9]{4}([ -]{1,2})[0-9]{4}\1[0-9]{4}\1[0-9]{4}"
+    r"|3[47][0-9]{2}([ -]{1,2})[0-9]{6}\2[0-9]{5})"
+    r"(?![A-Za-z0-9_])(?!\.[0-9])"
+)
+
 _PAN_RE = re.compile(
     r"(?<![A-Za-z0-9])"
     r"[A-Za-z]{5}[0-9]{4}[A-Za-z]"
@@ -64,13 +86,16 @@ _PHONE_RE = re.compile(
 # a word by a hyphen is redacted only when that word is one of these labels.
 _LABEL_BEFORE_HYPHEN_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:ph|phn|phone|mob|mobile|tel|telephone|cell|contact|call|whatsapp|wa"
-    r"|no|num|number|aadhaar|aadhar|adhaar|uid|uidai)[ .:]?$",
+    r"|no|num|number|card|cc|aadhaar|aadhar|adhaar|uid|uidai)[ .:]?$",
     re.IGNORECASE,
 )
 
-# Order matters: EMAIL -> PAN -> AADHAAR -> PHONE.
+# Order matters. UPI comes before PHONE because "9876543210@ybl" is one payment ID, and
+# CARD comes before AADHAAR because the first 12 digits of a card can look like an Aadhaar.
 _PII_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (_EMAIL_RE, "[EMAIL]"),
+    (_UPI_RE, "[UPI]"),
+    (_CARD_RE, "[CARD]"),
     (_PAN_RE, "[PAN]"),
     (_AADHAAR_RE, "[AADHAAR]"),
     (_PHONE_RE, "[PHONE]"),
@@ -94,14 +119,45 @@ def _is_part_of_code(text: str, start: int, previous_end: int) -> bool:
     return _LABEL_BEFORE_HYPHEN_RE.search(text[max(0, start - 14) : start - 1]) is None
 
 
+def _passes_card_checksum(candidate: str) -> bool:
+    """Return True if the digits pass the Luhn check that every bank card number passes.
+
+    About 9 in 10 ordinary long numbers fail it, so most of them are left readable.
+    """
+    digits = [int(ch) for ch in candidate if ch.isdigit()]
+    doubled = (d * 2 - 9 if d > 4 else d * 2 for d in digits[-2::-2])
+    return (sum(digits[-1::-2]) + sum(doubled)) % 10 == 0
+
+
+def _is_upi_handle(handle: str) -> bool:
+    """Return True if the text after "@" is a bank or payment app, such as ``okaxis``."""
+    name = handle.lower()
+    return name in _UPI_HANDLES or name.endswith(_UPI_HANDLE_ENDINGS)
+
+
+def _is_genuine(pattern: re.Pattern[str], match: re.Match[str]) -> bool:
+    """Run the extra check that card numbers and UPI IDs need. Other rules need none."""
+    if pattern is _CARD_RE:
+        return _passes_card_checksum(match.group())
+    if pattern is _UPI_RE:
+        return _is_upi_handle(match.group(1))
+    return True
+
+
 def _apply_rule(text: str, pattern: re.Pattern[str], replacement: str) -> tuple[str, bool]:
     """Replace every match of one pattern and report whether anything changed."""
     normalized = text.translate(_MATCH_TRANSLATION)
-    is_number = pattern in (_AADHAAR_RE, _PHONE_RE)
+    is_number = pattern in (_CARD_RE, _AADHAAR_RE, _PHONE_RE)
     parts: list[str] = []
     last_end = 0
-    for match in pattern.finditer(normalized):
+    position = 0
+    while match := pattern.search(normalized, position):
         start, end = match.span()
+        if not _is_genuine(pattern, match):
+            # A real card may start inside this match, after an unrelated number.
+            position = start + 1
+            continue
+        position = end
         if is_number and _is_part_of_code(normalized, start, last_end):
             continue
         parts.append(text[last_end:start])
@@ -114,9 +170,10 @@ def _apply_rule(text: str, pattern: re.Pattern[str], replacement: str) -> tuple[
 
 
 def redact_text_with_flag(text: str) -> tuple[str, bool]:
-    """Redact emails, PANs, Aadhaar numbers, and Indian mobile phones from ``text``.
+    """Redact emails, UPI IDs, cards, PANs, Aadhaar numbers and Indian mobile phones.
 
-    Rules run in fixed order: ``[EMAIL]``, ``[PAN]``, ``[AADHAAR]``, ``[PHONE]``.
+    Rules run in fixed order: ``[EMAIL]``, ``[UPI]``, ``[CARD]``, ``[PAN]``, ``[AADHAAR]``,
+    ``[PHONE]``.
     Digits from other scripts, such as Devanagari, are converted for matching only.
 
     Example:
@@ -137,7 +194,7 @@ def redact_text_with_flag(text: str) -> tuple[str, bool]:
 
 
 def redact_text(text: str) -> str:
-    """Return ``text`` with emails, PANs, Aadhaar numbers, and Indian phones replaced.
+    """Return ``text`` with every kind of personal detail listed above replaced.
 
     Example:
         ``"Order TOM-1001 for alice@example.com"`` -> ``"Order TOM-1001 for [EMAIL]"``

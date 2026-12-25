@@ -452,6 +452,31 @@ def test_logging_filter_redacts_messages_args_exceptions_uvicorn_and_future_logg
     assert "[AADHAAR]" in caplog.text
 
 
+def test_card_numbers_are_redacted_and_other_long_numbers_are_kept() -> None:
+    for card in (
+        "4111111111111111",
+        "4111 1111 1111 1111",
+        "4111-1111-1111-1111",
+        "3782 822463 10005",
+        "6521111111111110",
+        "४१११ ११११ ११११ ११११",
+    ):
+        assert redact_text(f"Card {card}, thanks") == "Card [CARD], thanks", card
+    assert redact_text("4111 1111 1111 1111 12/27 123") == "[CARD] 12/27 123"
+    assert redact_text("ref 2345 4111 1111 1111 1111") == "ref 2345 [CARD]"
+    assert redact_text("card-4111111111111111") == "card-[CARD]"
+    for text in ("Txn 4111111111111112", "TOM-4111111111111111", "id tr_4111111111111111"):
+        assert redact_text(text) == text
+
+
+def test_upi_ids_are_redacted_and_other_uses_of_at_are_kept() -> None:
+    for upi in ("ravi@okaxis", "ravi.k-1@ybl", "9876543210@paytm", "RAVI@OKHDFCBANK"):
+        assert redact_text(f"Pay {upi}.") == "Pay [UPI].", upi
+    assert redact_text("ravi@okaxis.com") == "[EMAIL]"
+    for text in ("meet @ 5pm", "root@localhost", "follow @tomato", "2 pizza@200"):
+        assert redact_text(text) == text
+
+
 def test_pii_redaction_200kb_awkward_input_is_fast() -> None:
     # 200 KB of awkward inputs designed to trigger backtracking in naive regexes.
     awkward = (

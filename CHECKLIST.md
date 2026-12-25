@@ -6,7 +6,7 @@ The single source of truth for progress.
 - **Live:** the behaviour was checked on the deployed URL.
 - ✅ done · 🟡 partly done · ⬜ not done or not confirmed
 
-Do not mark something done because the code looks right. Last reviewed: 25 Dec 2026, with 170 unit tests passing and local Docker Compose end-to-end verification completed across gateway, control, worker, Postgres, and Redis (public deployment not yet verified).
+Do not mark something done because the code looks right. Last reviewed: 25 Dec 2026, with 172 unit tests passing and local Docker Compose end-to-end verification completed across gateway, control, worker, Postgres, and Redis (public deployment not yet verified).
 
 **Next:** M7 (prompt registry, evals, and team management UI) and M8 (refund agent).
 
