@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from http.cookiejar import CookieJar
+from urllib.parse import quote
 
 import httpx
 from fastapi import Request, Response
@@ -34,6 +35,12 @@ HOP_BY_HOP_HEADERS: frozenset[str] = frozenset(
         "transfer-encoding",
         "upgrade",
     }
+)
+
+# The internal services use these for security checks. A caller must not be able to remove
+# one by naming it inside ``Connection``.
+PROTECTED_HEADERS: frozenset[str] = frozenset(
+    {"authorization", "content-type", "cookie", "origin", "x-forwarded-proto"}
 )
 
 
@@ -66,8 +73,8 @@ def filter_header_pairs(
 ) -> list[tuple[str, str]]:
     """Remove headers that must not be passed on by a proxy.
 
-    Drops the standard hop-by-hop headers, any header named inside ``Connection``, and
-    the names in ``extra_strip`` (which must be lowercase).
+    Drops the standard hop-by-hop headers, any header named inside ``Connection`` except
+    ``PROTECTED_HEADERS``, and the names in ``extra_strip`` (which must be lowercase).
 
     Returns:
         ``(name, value)`` pairs rather than a dict, because a dict would lose repeated
@@ -82,12 +89,24 @@ def filter_header_pairs(
                 if cleaned:
                     connection_tokens.add(cleaned)
 
-    blocked = HOP_BY_HOP_HEADERS | connection_tokens | extra_strip
+    blocked = HOP_BY_HOP_HEADERS | (connection_tokens - PROTECTED_HEADERS) | extra_strip
     return [(name, value) for name, value in raw_list if name.lower() not in blocked]
 
 
 def _resolve_target_path(path: str) -> str:
-    """Normalize a proxied path, keeping bare subpaths mapped under ``/api/``."""
+    """Return the path to call on the internal service, safely encoded.
+
+    Bare subpaths are mapped under ``/api/``. The web framework has already decoded the
+    path, so ``%2e%2e`` arrives here as ``..``. The HTTP client would resolve it and leave
+    the public ``/api``, ``/admin`` or ``/agent`` area, so such paths are refused.
+
+    Raises:
+        APIError: 400 ``invalid_request`` if the path has a ``.`` or ``..`` segment.
+    """
+    if any(segment in {".", ".."} for segment in path.replace("\\", "/").split("/")):
+        raise APIError(400, "invalid_request", "The URL path is not valid.")
+    # Encode again, so a decoded "?" or "#" stays part of the path.
+    path = quote(path, safe="/:@!$&'()*+,;=")
     if (
         path == "/admin"
         or path.startswith("/admin/")
