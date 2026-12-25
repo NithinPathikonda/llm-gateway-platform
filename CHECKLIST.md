@@ -150,8 +150,8 @@ Refund agent verified locally in Docker Compose (`/agent` through gateway proxy,
 |---|:-:|:-:|
 | 50 concurrent streams, gateway overhead p95 under 50 ms | ⬜ | ⬜ |
 | Method and measured numbers in the README | ⬜ | ⬜ |
-| README: setup, test login, feature status, known gaps, AI usage | ⬜ | ⬜ |
-| Architecture document with diagram, data model and trade-offs | ⬜ | ⬜ |
+| README: setup, test login, feature status, known gaps, AI usage | ✅ | ⬜ |
+| [Architecture document](docs/ARCHITECTURE.md) with diagram, data model and trade-offs | ✅ | ⬜ |
 
 ## M10: Before submitting
 
