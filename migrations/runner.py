@@ -1,4 +1,7 @@
-"""Plain SQL migration runner using asyncpg.
+"""Applies the numbered .sql files in this folder to Postgres, in order.
+
+Applied files are recorded in the ``schema_migrations`` table, so running this again
+is safe. Never edit a file that has been applied; add the next number instead.
 
 Usage:
     uv run python -m migrations.runner
@@ -18,12 +21,16 @@ MIGRATIONS_DIR = Path(__file__).resolve().parent
 
 
 def discover_migrations(directory: Path = MIGRATIONS_DIR) -> list[Path]:
-    """Return sorted .sql migration files."""
+    """Return the .sql files sorted by name, so 001 runs before 002."""
     return sorted(directory.glob("*.sql"))
 
 
 async def run_migrations(settings: Settings | None = None) -> list[str]:
-    """Apply all unapplied .sql migrations in order and return newly applied filenames."""
+    """Apply every migration that has not run yet and return their filenames.
+
+    Each file and its record are saved in one transaction. If a file fails, its changes
+    are undone, the error is raised and later files do not run.
+    """
     cfg = settings or get_settings()
     connect_kwargs: dict[str, Any] = {
         "dsn": cfg.database_url.get_secret_value(),
@@ -65,6 +72,7 @@ async def run_migrations(settings: Settings | None = None) -> list[str]:
 
 
 def main() -> None:
+    """Run the migrations from the command line and print what was applied."""
     applied = asyncio.run(run_migrations())
     if applied:
         print(f"Applied migrations: {', '.join(applied)}")

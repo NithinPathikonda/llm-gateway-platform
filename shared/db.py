@@ -1,4 +1,4 @@
-"""Async Postgres (asyncpg) pool management and health check."""
+"""Postgres connection pool and health check."""
 
 from __future__ import annotations
 
@@ -11,10 +11,10 @@ from shared.config import Settings
 
 
 async def create_db_pool(settings: Settings) -> asyncpg.Pool:
-    """Create an asyncpg pool configured so Neon can scale to zero when idle.
+    """Create a pool of at most 10 Postgres connections.
 
-    min_size=0 and max_inactive_connection_lifetime=60 ensure no idle sockets
-    keep Neon awake during quiet periods.
+    It keeps no minimum number open and closes connections after 60 idle seconds. That
+    lets Neon, our hosted Postgres, go to sleep when there is no traffic.
     """
     kwargs: dict[str, Any] = {
         "dsn": settings.database_url.get_secret_value(),
@@ -31,7 +31,11 @@ async def create_db_pool(settings: Settings) -> asyncpg.Pool:
 
 
 async def check_db_health(pool: asyncpg.Pool | None, timeout_s: float = 3.0) -> tuple[bool, str]:
-    """Run SELECT 1 against Postgres and return (ok, safe_detail)."""
+    """Run ``SELECT 1`` and return (is healthy, short description).
+
+    Never raises. Failures are described only by their error type, because the full
+    message could contain the database URL and its password.
+    """
     if pool is None:
         return False, "pool not initialized"
     try:
