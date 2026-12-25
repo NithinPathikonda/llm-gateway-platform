@@ -36,6 +36,13 @@ class Settings(BaseSettings):
     host: str = "0.0.0.0"
     port: int = 8000
     control_url: str = "http://localhost:8001"
+    agent_url: str = "http://localhost:8002"
+    gateway_url: str = "http://localhost:8000"
+
+    agent_api_key: SecretStr | None = None
+    agent_model: str = "gemini-3.5-flash-lite"
+    agent_rpm_limit: int = 20
+    agent_rpd_limit: int = 200
 
     usd_inr: int = 90
     platform_daily_cap_inr: int = 60
@@ -93,13 +100,22 @@ class Settings(BaseSettings):
         "admin_password",
         "judge_password",
         "session_secret",
+        "agent_api_key",
         mode="before",
     )
     @classmethod
     def _empty_str_to_none_secret(cls, value: object) -> object:
-        """Treat a blank secret as not set, disabling that provider or login role."""
+        """Treat a blank secret as not set, disabling that provider, key, or login role."""
         if isinstance(value, str) and value.strip() == "":
             return None
+        return value
+
+    @field_validator("agent_model", mode="before")
+    @classmethod
+    def _default_blank_agent_model(cls, value: object) -> object:
+        """Use the default agent model ID when AGENT_MODEL is left blank in .env."""
+        if isinstance(value, str) and value.strip() == "":
+            return "gemini-3.5-flash-lite"
         return value
 
     @model_validator(mode="after")
