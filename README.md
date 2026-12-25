@@ -59,16 +59,24 @@ For a chat request:
 
 ## Run it locally
 
-You need Python 3.15, [uv](https://docs.astral.sh/uv/) and Docker.
+You only need Docker.
 
 ```bash
 cp .env.example .env    # add at least one provider key and set EVAL_HOOKS_ENABLED=true
+docker compose up -d --build
+```
+
+This starts Postgres, Redis, the gateway and the control service, and creates the database tables. The gateway is at `http://localhost:8000`.
+
+To run the code outside Docker while developing, you also need Python 3.15 and [uv](https://docs.astral.sh/uv/). Stop the two containers first, because they use the same ports:
+
+```bash
+docker compose stop gateway control
 uv sync
-docker compose up -d postgres redis
 uv run python -m migrations.runner
 ```
 
-Start each service in its own terminal:
+Then start each service in its own terminal:
 
 ```bash
 uv run uvicorn control.app:app --port 8001
