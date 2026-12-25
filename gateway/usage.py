@@ -10,36 +10,15 @@ from __future__ import annotations
 
 import json
 import math
-from decimal import ROUND_CEILING, Decimal
+from decimal import Decimal
 from typing import Any
 
 from gateway.providers.base import StreamChunk, Usage
-from shared.models import ModelConfig
+from shared.pricing import calculate_cost_micro_inr as calculate_cost_micro_inr
 
 DEFAULT_OUTPUT_CAP = 1024
 TEMPLATE_OVERHEAD_TOKENS = 200
 MICRO_INR_PER_INR = 1_000_000
-
-
-def calculate_cost_micro_inr(
-    input_tokens: int,
-    output_tokens: int,
-    model: ModelConfig,
-    usd_inr: int,
-) -> int:
-    """Compute exact cost in integer micro-rupees using Decimal, rounding up once at the end.
-
-    1 INR = 1,000,000 micro-rupees and prices are per 1,000,000 tokens, so the two
-    1,000,000 factors cancel:
-        micro_inr = (input_tokens * input_usd_per_1m + output_tokens * output_usd_per_1m) * usd_inr
-    """
-    if input_tokens <= 0 and output_tokens <= 0:
-        return 0
-    in_price = Decimal(str(model.input_usd_per_1m))
-    out_price = Decimal(str(model.output_usd_per_1m))
-    rate = Decimal(usd_inr)
-    exact = (Decimal(max(0, input_tokens)) * in_price + Decimal(max(0, output_tokens)) * out_price) * rate
-    return int(exact.to_integral_value(rounding=ROUND_CEILING))
 
 
 def format_micro_inr(micro_inr: int) -> str:
