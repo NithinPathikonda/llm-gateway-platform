@@ -7,6 +7,7 @@ Routes:
     POST /v1/chat/completions  OpenAI-compatible chat, plain or streaming.
     *    /api/{path}           Forwarded to the internal control service.
     *    /admin, /admin/{path} Forwarded to the internal control service.
+    *    /mcp                  Forwarded to the internal control service.
     *    /agent, /agent/{path} Forwarded to the internal refund agent service.
 
 This file only wires things together. The chat logic lives in gateway/pipeline.py.
@@ -372,6 +373,16 @@ def create_app(
         return await proxy_to_control(
             request,
             f"/admin/{path}",
+            control_url=cfg.control_url,
+            http_client=app.state.control_http_client,
+        )
+
+    @app.api_route("/mcp", methods=PROXY_METHODS)
+    async def mcp_proxy(request: Request) -> Response:
+        """Forward /mcp to the internal control service with all MCP and auth headers intact."""
+        return await proxy_to_control(
+            request,
+            "/mcp",
             control_url=cfg.control_url,
             http_client=app.state.control_http_client,
         )

@@ -1,4 +1,4 @@
-"""Forwards public ``/api/*``, ``/admin*``, and ``/agent*`` requests to internal services.
+"""Forwards public ``/api/*``, ``/admin*``, ``/mcp*``, and ``/agent*`` requests to internal services.
 
 Clients and browsers need only one public host while the control and agent services stay
 private. Uses a dedicated ``httpx.AsyncClient`` configured with ``NoCookiesPolicy`` so an
@@ -91,6 +91,8 @@ def _resolve_target_path(path: str) -> str:
     if (
         path == "/admin"
         or path.startswith("/admin/")
+        or path == "/mcp"
+        or path.startswith("/mcp/")
         or path == "/agent"
         or path.startswith("/agent/")
         or path == "/api"
