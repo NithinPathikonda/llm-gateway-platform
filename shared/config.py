@@ -1,4 +1,4 @@
-"""Application settings loaded from environment variables and .env."""
+"""Application settings, read from environment variables and the .env file."""
 
 from functools import lru_cache
 
@@ -7,9 +7,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    """Runtime configuration for Tomato AI Platform services.
+    """All runtime configuration, with defaults that suit local development.
 
-    Sensitive fields use SecretStr so accidental repr/logging never leaks keys or DSNs.
+    Each field is read from the environment variable of the same name in capitals:
+    ``redis_url`` comes from ``REDIS_URL``. See .env.example for what each one does.
+
+    Secrets use SecretStr, which prints as ``**********`` if it is logged by accident.
     """
 
     model_config = SettingsConfigDict(
@@ -24,6 +27,7 @@ class Settings(BaseSettings):
 
     host: str = "0.0.0.0"
     port: int = 8000
+    control_url: str = "http://localhost:8001"
 
     usd_inr: int = 90
     platform_daily_cap_inr: int = 60
@@ -31,25 +35,62 @@ class Settings(BaseSettings):
     gemini_api_key: SecretStr | None = None
     groq_api_key: SecretStr | None = None
     anthropic_api_key: SecretStr | None = None
+    openrouter_api_key: SecretStr | None = None
 
     eval_hooks_enabled: bool = False
+
+    def configured_providers(self) -> list[str]:
+        """Return the names of the providers that have an API key."""
+        providers: list[str] = []
+        if self.gemini_api_key is not None:
+            providers.append("gemini")
+        if self.groq_api_key is not None:
+            providers.append("groq")
+        if self.anthropic_api_key is not None:
+            providers.append("anthropic")
+        if self.openrouter_api_key is not None:
+            providers.append("openrouter")
+        return providers
+
+    def provider_api_key(self, provider: str) -> str | None:
+        """Return a provider's raw API key, or None if it is unknown or has no key."""
+        mapping = {
+            "gemini": self.gemini_api_key,
+            "groq": self.groq_api_key,
+            "anthropic": self.anthropic_api_key,
+            "openrouter": self.openrouter_api_key,
+        }
+        secret = mapping.get(provider)
+        return secret.get_secret_value() if secret is not None else None
 
     @field_validator("db_statement_cache_size", mode="before")
     @classmethod
     def _empty_str_to_none_int(cls, value: object) -> object:
+        """Treat ``DB_STATEMENT_CACHE_SIZE=`` (left blank in .env) as not set."""
         if value == "":
             return None
         return value
 
-    @field_validator("gemini_api_key", "groq_api_key", "anthropic_api_key", mode="before")
+    @field_validator(
+        "gemini_api_key",
+        "groq_api_key",
+        "anthropic_api_key",
+        "openrouter_api_key",
+        mode="before",
+    )
     @classmethod
     def _empty_str_to_none_secret(cls, value: object) -> object:
+        """Treat a blank API key as not set, so that provider is disabled."""
         if isinstance(value, str) and value.strip() == "":
             return None
         return value
 
     def effective_statement_cache_size(self) -> int | None:
-        """Return asyncpg statement_cache_size, disabling it automatically for Neon poolers."""
+        """Return the asyncpg statement cache size, or None to use asyncpg's default.
+
+        A pooled Neon URL returns 0. The pooler can switch database connections between
+        queries, which breaks statements that were prepared on an earlier connection.
+        """
         if self.db_statement_cache_size is not None:
             return self.db_statement_cache_size
         dsn = self.database_url.get_secret_value()
@@ -60,5 +101,5 @@ class Settings(BaseSettings):
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    """Return a cached Settings instance."""
+    """Return the settings, reading the environment only on the first call."""
     return Settings()

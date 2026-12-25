@@ -15,6 +15,11 @@ providers:
     base_url: "https://api.anthropic.com"
     api_version: "2026-10-21"
     api_key_env: "ANTHROPIC_API_KEY"
+  # Optional: free models for development. Leave its key unset to disable it.
+  openrouter:
+    protocol: openai_compat
+    base_url: "https://openrouter.ai/api/v1"
+    api_key_env: "OPENROUTER_API_KEY"
 
 models:
   - id: "gemini-2.5-flash-lite"
@@ -59,6 +64,16 @@ models:
     quality_rank: 5
     default_ttft_ms: 900
     best_only: true
+    extra_params: {}
+
+  # OpenRouter picks an available free model per request, so quality and speed vary.
+  # Rank 0 keeps it last for "best"; zero price makes it first for "cheapest".
+  - id: "openrouter/free"
+    provider: "openrouter"
+    input_usd_per_1m: 0.00
+    output_usd_per_1m: 0.00
+    quality_rank: 0
+    default_ttft_ms: 2000
     extra_params: {}
 
 embeddings:

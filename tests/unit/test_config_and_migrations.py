@@ -50,6 +50,7 @@ def test_models_yaml_has_expected_models_and_embeddings() -> None:
         "openai/gpt-oss-120b",
         "claude-haiku-5-5",
         "claude-sonnet-5-6",
+        "openrouter/free",
     }
     assert data["embeddings"]["model"] == "gemini-embedding-001"
     assert data["embeddings"]["dimensions"] == 768
