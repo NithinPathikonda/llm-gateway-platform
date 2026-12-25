@@ -1,7 +1,7 @@
-"""Forwards public ``/api/*`` and ``/admin*`` requests to the internal control service.
+"""Forwards public ``/api/*``, ``/admin*``, and ``/agent*`` requests to internal services.
 
-Clients and browsers need only one public host while the control service stays private.
-Uses its own dedicated ``httpx.AsyncClient`` configured with ``NoCookiesPolicy`` so an
+Clients and browsers need only one public host while the control and agent services stay
+private. Uses a dedicated ``httpx.AsyncClient`` configured with ``NoCookiesPolicy`` so an
 authenticated visitor's ``Set-Cookie`` header is returned only to that visitor's browser
 and is never saved in a shared cookie jar or replayed on another visitor's request.
 """
@@ -18,6 +18,9 @@ from gateway.providers.base import CONNECT_TIMEOUT_S, NoCookiesPolicy
 from shared.schemas import APIError
 
 CONTROL_PROXY_READ_TIMEOUT_S = 15.0
+# The refund agent loop runs for up to 60 s across 6 LLM calls, so its proxy read
+# timeout must comfortably exceed 60 s instead of sharing the 15 s control limit.
+AGENT_PROXY_READ_TIMEOUT_S = 75.0
 
 # RFC 7230 hop-by-hop headers must never be forwarded across proxies.
 HOP_BY_HOP_HEADERS: frozenset[str] = frozenset(
@@ -85,28 +88,37 @@ def filter_header_pairs(
 
 def _resolve_target_path(path: str) -> str:
     """Normalize a proxied path, keeping bare subpaths mapped under ``/api/``."""
-    if path == "/admin" or path.startswith("/admin/") or path == "/api" or path.startswith("/api/"):
+    if (
+        path == "/admin"
+        or path.startswith("/admin/")
+        or path == "/agent"
+        or path.startswith("/agent/")
+        or path == "/api"
+        or path.startswith("/api/")
+    ):
         return path
     return f"/api/{path.lstrip('/')}"
 
 
-async def proxy_to_control(
+async def _proxy_to_service(
     request: Request,
     path: str,
     *,
-    control_url: str,
+    base_url: str,
     http_client: httpx.AsyncClient,
+    service_label: str,
+    read_timeout_s: float,
 ) -> Response:
-    """Forward ``request`` to the internal control service and return its response.
+    """Forward ``request`` to an internal HTTP service and return its response.
 
     Preserves method, query string, body, the caller's ``Cookie`` header, and upstream
     ``Set-Cookie`` headers without retaining cookies inside ``http_client``.
 
     Raises:
-        APIError: 503 ``service_unavailable`` if the control service cannot be reached.
+        APIError: 503 ``service_unavailable`` if the upstream service cannot be reached.
     """
     target_path = _resolve_target_path(path)
-    target_url = f"{control_url.rstrip('/')}{target_path}"
+    target_url = f"{base_url.rstrip('/')}{target_path}"
     if request.url.query:
         target_url = f"{target_url}?{request.url.query}"
 
@@ -118,6 +130,12 @@ async def proxy_to_control(
         forward_headers.append(("x-forwarded-proto", request.url.scheme))
 
     body = await request.body()
+    timeout = httpx.Timeout(
+        connect=CONNECT_TIMEOUT_S,
+        read=read_timeout_s,
+        write=10.0,
+        pool=5.0,
+    )
 
     try:
         upstream_resp = await http_client.request(
@@ -126,12 +144,13 @@ async def proxy_to_control(
             # Send bytes, because httpx refuses non-ASCII header text and a browser may send it.
             headers=[(n.encode("latin-1"), v.encode("latin-1")) for n, v in forward_headers],
             content=body if body else None,
+            timeout=timeout,
         )
     except (TimeoutError, httpx.HTTPError) as exc:
         raise APIError(
             503,
             "service_unavailable",
-            f"Control service is unreachable ({type(exc).__name__}).",
+            f"{service_label} service is unreachable ({type(exc).__name__}).",
         ) from exc
 
     # Strip content-encoding because httpx has already decompressed upstream_resp.content.
@@ -147,3 +166,39 @@ async def proxy_to_control(
     for name, value in response_headers:
         response.headers.append(name, value)
     return response
+
+
+async def proxy_to_control(
+    request: Request,
+    path: str,
+    *,
+    control_url: str,
+    http_client: httpx.AsyncClient,
+) -> Response:
+    """Forward ``request`` to the internal control service with a 15 s read timeout."""
+    return await _proxy_to_service(
+        request,
+        path,
+        base_url=control_url,
+        http_client=http_client,
+        service_label="Control",
+        read_timeout_s=CONTROL_PROXY_READ_TIMEOUT_S,
+    )
+
+
+async def proxy_to_agent(
+    request: Request,
+    path: str,
+    *,
+    agent_url: str,
+    http_client: httpx.AsyncClient,
+) -> Response:
+    """Forward ``request`` to the internal refund agent service with a 75 s read timeout."""
+    return await _proxy_to_service(
+        request,
+        path,
+        base_url=agent_url,
+        http_client=http_client,
+        service_label="Agent",
+        read_timeout_s=AGENT_PROXY_READ_TIMEOUT_S,
+    )
