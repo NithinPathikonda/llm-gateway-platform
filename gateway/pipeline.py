@@ -1,12 +1,14 @@
-"""Handles one chat completion from rate-limit and budget checks to the final response byte.
+"""Handles one chat completion from rate limits and guardrails to the final response byte.
 
-Steps: enforce per-key RPM rate limits, resolve the team route and candidate order,
-reserve monthly team rupee/token budget before calling any provider, apply chaos,
-platform daily cap (for paid providers), circuit-breaker checks, retry and fallback
-within one 90-second shared deadline, settle exact spend once in ``finally``, and
-return JSON or a stream of server-sent events (SSE).
+Called by ``gateway/app.py`` right after API-key authentication. Runs in fixed order:
+rate limit -> client JSON schema check -> PII redaction -> blocked topics -> budget
+reservation -> routed provider call (with retries, circuit breaker, chaos, and fallback
+within one 90-second shared deadline) -> optional JSON schema validation and single
+repair -> budget settlement in ``finally``.
 
-Not built yet: guardrails, semantic cache and tracing. See CHECKLIST.md for progress.
+Everything after PII redaction (including token estimates and topic classification) uses
+only the redacted request. Outcome writes (breaker, TTFT, budget settlement) run in
+tracked background tasks so they never delay the final byte or ``[DONE]``.
 """
 
 from __future__ import annotations
@@ -26,6 +28,14 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from gateway.auth import AuthContext
 from gateway.breaker import BreakerDecision, CircuitBreaker, should_count_error
 from gateway.budget import BudgetManager, Reservation
+from gateway.guardrails.pii import redact_request
+from gateway.guardrails.schema import (
+    SchemaExecutionContext,
+    execute_schema_call,
+    run_schema_completion,
+    validate_client_response_format,
+)
+from gateway.guardrails.topics import check_blocked_topics
 from gateway.limits import RateLimiter
 from gateway.providers.anthropic import AnthropicAdapter
 from gateway.providers.base import (
@@ -133,6 +143,12 @@ def provider_error_to_api_error(exc: ProviderError) -> APIError:
             "invalid_request",
             f"{exc.provider}: {exc.message}",
         )
+    if exc.kind == "invalid_json_output":
+        return APIError(
+            422,
+            "schema_validation_failed",
+            f"{exc.provider}: {exc.message}",
+        )
     return APIError(
         503,
         "all_providers_failed",
@@ -178,7 +194,7 @@ def _should_retry_error(exc: ProviderError, attempt: int, decision: BreakerDecis
     if exc.kind not in RETRYABLE_ERROR_KINDS:
         return False
     if exc.kind == "rate_limit":
-        # Section 8: on 429, move on immediately unless Retry-After is 1 s or less.
+        # On HTTP 429, move on immediately unless Retry-After is 1 s or less.
         return exc.retry_after is not None and exc.retry_after <= 1.0
     return True
 
@@ -188,6 +204,7 @@ def _backoff_seconds(
     attempt: int,
     rng_fn: Callable[[], float],
 ) -> float:
+    """Return jittered retry delay in seconds (or Retry-After when 429 is <= 1 s)."""
     if exc.kind == "rate_limit" and exc.retry_after is not None and exc.retry_after <= 1.0:
         return max(0.0, exc.retry_after)
     return max(0.0, rng_fn() * (0.2 * (2**attempt)))
@@ -273,12 +290,35 @@ async def handle_chat_completions(
     active_limiter = rate_limiter if rate_limiter is not None else RateLimiter(redis_client)
     active_budget = budget_manager if budget_manager is not None else BudgetManager(redis_client)
 
-    # 1. Per-key RPM rate limit (runs right after auth, before routing/budget/providers).
+    # 1. Per-key RPM rate limit (runs right after auth, before guardrails/budget/providers).
     await active_limiter.check(
         auth_ctx.key_id,
         auth_ctx.rpm,
         redis_state=active_redis_state,
     )
+
+    # 2. Validate client JSON schema upfront (400 before PII/topics/budget/provider).
+    schema_spec = validate_client_response_format(body.response_format)
+
+    # 3. Redact PII before anything else touches the request (including token estimates).
+    raw_req_dict: dict[str, Any] = body.model_dump(exclude_none=True)
+    req_dict, _pii_redacted = redact_request(raw_req_dict)
+    include_usage = bool(body.stream_options and body.stream_options.include_usage)
+
+    # 4. Blocked topics (keyword match, then free-tier classifier on redacted user text).
+    topic_result = await check_blocked_topics(
+        redacted_request=req_dict,
+        blocked_topics=auth_ctx.blocked_topics,
+        team_id=auth_ctx.team_id,
+        registry=registry,
+        adapters=adapters,
+        breaker=active_breaker,
+        redis_client=redis_client,
+        redis_state=active_redis_state,
+        chaos_provider=chaos_provider,
+        request_deadline=deadline,
+    )
+    excluded_wait_s = topic_result.classifier_wait_s
 
     route, requested_model = resolve_route(body.model, auth_ctx, registry)
     ttft_map: dict[tuple[str, str], float] = {}
@@ -304,45 +344,46 @@ async def handle_chat_completions(
         configured = [c for c in candidates if c.provider in adapters]
         first_choice_id = configured[0].id if configured else candidates[0].id
 
-    req_dict: dict[str, Any] = body.model_dump(exclude_none=True)
-    include_usage = bool(body.stream_options and body.stream_options.include_usage)
-
-    # 2. Output cap & reservation upper bounds.
+    # 5. Output cap & reservation upper bounds (computed on the redacted request).
     output_cap, apply_default_cap = resolve_output_cap(req_dict)
     if apply_default_cap:
         req_dict["max_tokens"] = output_cap
 
-    try:
-        reserve_in_tokens = reserve_input_tokens_upper_bound(req_dict)
-    except UnicodeEncodeError as exc:
-        # Half of an emoji, for example. No provider could accept it either.
-        raise APIError(400, "invalid_request", "Request contains invalid Unicode text.") from exc
-    reserve_total_tokens = reserve_in_tokens + output_cap
-
-    # Price reservation at the most expensive USABLE candidate (allowed by route,
-    # configured adapter, and not failed by chaos).
     usable_candidates = [
         c for c in candidates if c.provider in adapters and c.provider != chaos_provider
     ]
-    if usable_candidates:
-        reserve_inr = max(
-            calculate_cost_micro_inr(reserve_in_tokens, output_cap, m, usd_inr)
-            for m in usable_candidates
+
+    async def reserve_team_for_request(target_req: dict[str, Any]) -> tuple[Reservation, int, int]:
+        """Compute upper-bound token/rupee reservation for ``target_req`` and reserve team budget."""
+        call_output_cap, _ = resolve_output_cap(target_req)
+        try:
+            call_in_tokens = reserve_input_tokens_upper_bound(target_req)
+        except UnicodeEncodeError as exc:
+            # Half of an emoji, for example. No provider could accept it either.
+            raise APIError(
+                400, "invalid_request", "Request contains invalid Unicode text."
+            ) from exc
+        call_total_tokens = call_in_tokens + call_output_cap
+        if usable_candidates:
+            call_inr = max(
+                calculate_cost_micro_inr(call_in_tokens, call_output_cap, m, usd_inr)
+                for m in usable_candidates
+            )
+        else:
+            call_inr = 0
+        res = await active_budget.reserve_team_budget(
+            team_id=auth_ctx.team_id,
+            budget_micro_inr=auth_ctx.budget_micro_inr,
+            token_budget=auth_ctx.token_budget,
+            reserve_inr=call_inr,
+            reserve_tok=call_total_tokens,
+            redis_state=active_redis_state,
         )
-    else:
-        reserve_inr = 0
+        return res, call_in_tokens, call_output_cap
 
-    # 3. Reserve team budget before calling any provider.
-    team_reservation = await active_budget.reserve_team_budget(
-        team_id=auth_ctx.team_id,
-        budget_micro_inr=auth_ctx.budget_micro_inr,
-        token_budget=auth_ctx.token_budget,
-        reserve_inr=reserve_inr,
-        reserve_tok=reserve_total_tokens,
-        redis_state=active_redis_state,
-    )
+    # 6. Reserve team budget before calling any provider.
+    team_reservation, reserve_in_tokens, output_cap = await reserve_team_for_request(req_dict)
 
-    excluded_wait_s = 0.0
     failure_reasons: list[str] = []
     open_breaker_candidates: list[tuple[int, ModelConfig]] = []
     handed_to_stream = False
@@ -356,6 +397,7 @@ async def handle_chat_completions(
             task.add_done_callback(background_tasks.discard)
 
     async def safe_record_success(cand: ModelConfig, dec: BreakerDecision) -> None:
+        """Record a provider success in the circuit breaker while Redis is healthy."""
         if not active_redis_state.get("ok", True):
             return
         state, _ = await active_breaker.record_success(cand.provider, cand.id, decision=dec)
@@ -370,6 +412,7 @@ async def handle_chat_completions(
         team_id: int | None = None,
         is_chaos: bool = False,
     ) -> None:
+        """Record a real or chaos provider failure in the circuit breaker while Redis is healthy."""
         if not active_redis_state.get("ok", True):
             return
         state, _ = await active_breaker.record_failure(
@@ -384,6 +427,7 @@ async def handle_chat_completions(
             active_redis_state["ok"] = False
 
     async def safe_record_ttft(cand: ModelConfig, ttft_ms: float) -> None:
+        """Update the exponential moving average time-to-first-token (ms) in Redis."""
         if not active_redis_state.get("ok", True):
             return
         ok = await record_ttft(redis_client, cand.provider, cand.id, ttft_ms)
@@ -398,6 +442,7 @@ async def handle_chat_completions(
         allow_retry: bool = True,
         has_more_candidates: bool = False,
     ) -> Response | None:
+        """Attempt one candidate model (plain or streaming) with retries, fallback, and settlement."""
         nonlocal excluded_wait_s, handed_to_stream, team_settled
         adapter = adapters[candidate.provider]
         max_attempts = MAX_ATTEMPTS_PER_MODEL if allow_retry else 1
@@ -742,18 +787,23 @@ async def handle_chat_completions(
             if platform_res is not None and not platform_settled:
                 spawn_bg(active_budget.settle(platform_res, actual_inr=0, actual_tok=0))
 
-    async def reserve_paid_if_needed(candidate: ModelConfig) -> tuple[bool, Reservation | None]:
+    async def reserve_paid_if_needed(
+        candidate: ModelConfig,
+        *,
+        in_tokens: int = reserve_in_tokens,
+        out_cap: int = output_cap,
+        reasons: list[str] | None = None,
+    ) -> tuple[bool, Reservation | None]:
         """Reserve platform daily cap before calling a paid provider. Returns (allowed, res)."""
+        target_reasons = reasons if reasons is not None else failure_reasons
         if candidate.provider not in PAID_PROVIDERS:
             return True, None
         if not active_redis_state.get("ok", True):
-            failure_reasons.append(
+            target_reasons.append(
                 f"{candidate.provider}/{candidate.id}: paid provider skipped (Redis unavailable)"
             )
             return False, None
-        cand_reserve_inr = calculate_cost_micro_inr(
-            reserve_in_tokens, output_cap, candidate, usd_inr
-        )
+        cand_reserve_inr = calculate_cost_micro_inr(in_tokens, out_cap, candidate, usd_inr)
         res = await active_budget.reserve_platform_cap(
             reserve_inr=cand_reserve_inr,
             redis_state=active_redis_state,
@@ -764,9 +814,74 @@ async def handle_chat_completions(
                 if not active_redis_state.get("ok", True)
                 else "platform daily cap reached"
             )
-            failure_reasons.append(f"{candidate.provider}/{candidate.id}: {reason}")
+            target_reasons.append(f"{candidate.provider}/{candidate.id}: {reason}")
             return False, None
         return True, res
+
+    if schema_spec is not None:
+        def add_wait(seconds: float) -> None:
+            """Add provider or retry wait time (s) so X-Tomato-Overhead-Ms excludes it."""
+            nonlocal excluded_wait_s
+            excluded_wait_s += seconds
+
+        schema_ctx = SchemaExecutionContext(
+            raw_request=raw_request,
+            stream=body.stream,
+            candidates=candidates,
+            adapters=adapters,
+            first_choice_id=first_choice_id,
+            deadline=deadline,
+            chaos_provider=chaos_provider,
+            team_id=auth_ctx.team_id,
+            usd_inr=usd_inr,
+            redis_client=redis_client,
+            redis_state=active_redis_state,
+            breaker=active_breaker,
+            budget=active_budget,
+            spawn_bg=spawn_bg,
+            reserve_paid=reserve_paid_if_needed,
+            accumulate_chunk=_accumulate_stream_chunk,
+            should_retry=_should_retry_error,
+            backoff_seconds=_backoff_seconds,
+            to_api_error=provider_error_to_api_error,
+            add_wait_s=add_wait,
+            sleep_fn=sleep_fn,
+            rng_fn=rng_fn,
+            max_attempts_per_model=MAX_ATTEMPTS_PER_MODEL,
+            plain_attempt_cap_s=PLAIN_ATTEMPT_CAP_S,
+        )
+
+        async def reserve_for_repair(repair_req: dict[str, Any]) -> Reservation:
+            """Reserve a fresh team budget hold before sending the single JSON repair call."""
+            res, _, _ = await reserve_team_for_request(repair_req)
+            return res
+
+        def build_schema_headers(provider: str, model_id: str, fallback: bool) -> dict[str, str]:
+            """Build X-Tomato-* response headers for whichever call produced the final answer."""
+            overhead_ms = max(
+                0, int(((time.perf_counter() - req_start) - excluded_wait_s) * 1000)
+            )
+            return _tomato_headers(
+                trace_id=trace_id,
+                provider=provider,
+                model_id=model_id,
+                cache_status=cache_status,
+                fallback=fallback,
+                overhead_ms=overhead_ms,
+            )
+
+        return await run_schema_completion(
+            schema_spec=schema_spec,
+            redacted_request=req_dict,
+            stream=body.stream,
+            include_usage=include_usage,
+            first_reservation=team_reservation,
+            execute_call=lambda call_req, call_res: execute_schema_call(
+                schema_ctx, call_req, call_res
+            ),
+            reserve_for_repair=reserve_for_repair,
+            build_headers=build_schema_headers,
+        )
 
     try:
         for idx, candidate in enumerate(candidates):
@@ -835,7 +950,7 @@ async def handle_chat_completions(
             if resp is not None:
                 return resp
 
-        # Section 8: if all breakers are open, try the single one closest to recovery.
+        # If all breakers are open, try the single candidate closest to recovery.
         if open_breaker_candidates and deadline - time.monotonic() > 0:
             open_breaker_candidates.sort(key=lambda item: item[0])
             _until, recovery_candidate = open_breaker_candidates[0]
