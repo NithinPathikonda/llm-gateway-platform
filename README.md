@@ -202,6 +202,8 @@ Measured on 25 December 2026. The goal is an added delay under 50 ms for 95% of 
 
 - The cache and the fake model are used because free model limits are far too small for a load test.
 - The last test can miss the goal. The gateway runs on one process, so requests that arrive together wait for each other for a moment. None failed. Running more gateway copies would reduce this.
+- Seven normal uncached requests on the live site, sent one at a time, had 21 to 47 ms of added delay.
+- The first uncached request after a quiet period or restart took 110 to 170 ms. Unused database connections close after 60 seconds so that Neon can sleep, and opening a new one probably explains this.
 
 Repeat the first test:
 

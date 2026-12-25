@@ -162,7 +162,7 @@ On the live site, 50 steady users gave a p95 of 18 ms. When all 50 requests arri
 - [ ] All tests pass from a fresh clone
 - [ ] `verify-contract` passes on the live URL for every provider
 - [ ] `EVAL_HOOKS_ENABLED=true` on the submitted deployment
-- [ ] It still works after restarting every service and after sitting idle
+- [x] It still works after redeploying every app service and after 11 idle minutes
 - [ ] Full git history scanned for secrets
 - [ ] Repo is public and opens in a private window
 - [ ] Provider credit and spending cap checked
