@@ -182,7 +182,7 @@ uv sync
 uv run pytest -q
 ```
 
-The 202 tests use fakes, so they need no network, database or keys. Running code outside Docker needs Python 3.15 and [uv](https://docs.astral.sh/uv/).
+The 203 tests use fakes, so they need no network, database or keys. Running code outside Docker needs Python 3.15 and [uv](https://docs.astral.sh/uv/).
 
 These call real providers and use free quota:
 

@@ -6,7 +6,7 @@ The single source of truth for progress.
 - **Live:** the behaviour was checked on the deployed URL.
 - ✅ done · 🟡 partly done · ⬜ not done or not confirmed
 
-Do not mark something done because the code looks right. Last reviewed: 25 Dec 2026, with 202 unit tests passing and local Docker Compose end-to-end verification completed across gateway, control, worker, agent, Postgres, and Redis. The public deployment is running on Railway and Neon.
+Do not mark something done because the code looks right. Last reviewed: 25 Dec 2026, with 203 unit tests passing and local Docker Compose end-to-end verification completed across gateway, control, worker, agent, Postgres, and Redis. The public deployment is running on Railway and Neon.
 
 Live address: <https://gateway-production-35172179.up.railway.app>
 
@@ -164,7 +164,7 @@ On the live site, 50 steady users gave a p95 of 18 ms. When all 50 requests arri
 - [ ] `EVAL_HOOKS_ENABLED=true` on the submitted deployment
 - [x] It still works after redeploying every app service and after 11 idle minutes
 - [x] Full git history scanned for secrets
-- [ ] Repo is public and opens in a private window
+- [x] Repo is public and opens without a login
 - [ ] Provider credit and spending cap checked
 - [ ] The owner can explain where the hot path ends, how the breaker opens and closes, how wrong cache answers are prevented, and what breaks first at 10x traffic
 
