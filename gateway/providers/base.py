@@ -152,11 +152,23 @@ def parse_retry_after(headers: httpx.Headers) -> float | None:
 
 
 def classify_http_status(status: int) -> str:
-    """Convert a provider's HTTP error status into a ``ProviderError.kind``."""
+    """Convert a provider's HTTP error status into a ``ProviderError.kind``.
+
+    - 429 -> rate_limit
+    - 401, 403 -> auth (fallback without retry, counts in breaker)
+    - 408 -> timeout (fallback without retry, counts in breaker)
+    - 402, 404 -> provider_error (fallback without retry, counts in breaker)
+    - 5xx, 529 -> server_error (retry + fallback, counts in breaker)
+    - 400, 422, other 4xx -> bad_request (return to client, no retry/fallback, not counted)
+    """
     if status == 429:
         return "rate_limit"
     if status in (401, 403):
         return "auth"
+    if status == 408:
+        return "timeout"
+    if status in (402, 404):
+        return "provider_error"
     if status >= 500 or status == 529:
         return "server_error"
     return "bad_request"
