@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -23,6 +24,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
 from gateway.auth import KeyAuthenticator
+from gateway.breaker import CircuitBreaker
 from gateway.pipeline import build_provider_adapters, handle_chat_completions
 from gateway.providers.base import ProviderAdapter, create_provider_http_client
 from gateway.proxy import proxy_to_control
@@ -43,6 +45,9 @@ def create_app(
     http_client: httpx.AsyncClient | None = None,
     providers: dict[str, ProviderAdapter] | None = None,
     model_registry: ModelRegistry | None = None,
+    breaker: CircuitBreaker | None = None,
+    sleep_fn: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    rng_fn: Callable[[], float] = random.random,
 ) -> FastAPI:
     """Build the gateway app and connect its dependencies.
 
@@ -63,7 +68,8 @@ def create_app(
         """Open shared resources before the first request and close them on shutdown.
 
         A Postgres or Redis failure here is logged but does not stop startup, so the
-        service can still answer /healthz and report what is wrong.
+        service can still answer /healthz and report what is wrong. Any in-flight
+        background tasks (breaker/TTFT writes) are drained before closing Redis.
         """
         app.state.settings = cfg
         app.state.registry = registry
@@ -71,6 +77,7 @@ def create_app(
         app.state.db_pool = db_pool
         app.state.redis = redis_client
         app.state.http_client = http_client or create_provider_http_client()
+        app.state.background_tasks = set()
 
         if owns_db:
             try:
@@ -86,6 +93,9 @@ def create_app(
                 logger.warning("Redis client init failed on startup: %s", type(exc).__name__)
                 app.state.redis = None
 
+        app.state.breaker = (
+            breaker if breaker is not None else CircuitBreaker(app.state.redis)
+        )
         app.state.providers = (
             providers
             if providers is not None
@@ -95,6 +105,8 @@ def create_app(
         try:
             yield
         finally:
+            if app.state.background_tasks:
+                await asyncio.gather(*list(app.state.background_tasks), return_exceptions=True)
             if owns_http and app.state.http_client is not None:
                 await app.state.http_client.aclose()
             if owns_db and app.state.db_pool is not None:
@@ -161,17 +173,26 @@ def create_app(
         """Authenticate the caller, then hand the request to the chat pipeline."""
         # Start timing before auth so X-Tomato-Overhead-Ms captures gateway work only.
         request_start = time.perf_counter()
-        await app.state.authenticator.authenticate(
+        redis_state = {"ok": True}
+        auth_ctx = await app.state.authenticator.authenticate(
             request.headers.get("authorization"),
             redis_client=app.state.redis,
             db_pool=app.state.db_pool,
+            redis_state=redis_state,
         )
         return await handle_chat_completions(
             raw_request=request,
             body=body,
+            auth_ctx=auth_ctx,
             registry=app.state.registry,
             adapters=app.state.providers,
+            redis_client=app.state.redis,
+            breaker=app.state.breaker,
             request_start=request_start,
+            redis_state=redis_state,
+            background_tasks=app.state.background_tasks,
+            sleep_fn=sleep_fn,
+            rng_fn=rng_fn,
         )
 
     @app.api_route(
