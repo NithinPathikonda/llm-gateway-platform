@@ -242,6 +242,7 @@ class CollectedCallResult:
     tool_calls: list[dict[str, Any]]
     payload: dict[str, Any] | None = None
     buffered_chunks: list[StreamChunk] | None = None
+    finish_reason: str | None = None
     invalid_json_error: str | None = None
     failed_generation: str | None = None
     disconnected: bool = False
@@ -261,6 +262,25 @@ def _answer_text(chunks: list[StreamChunk]) -> str:
         if isinstance(choice.get("delta"), dict)
         and isinstance(choice["delta"].get("content"), str)
     )
+
+
+def _extract_plain_finish_reason(payload: dict[str, Any]) -> str | None:
+    """Return the first choice's finish_reason from a non-streaming completion payload."""
+    choices = payload.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        reason = choices[0].get("finish_reason")
+        return str(reason) if reason is not None else None
+    return None
+
+
+def _extract_stream_finish_reason(chunks: list[StreamChunk]) -> str | None:
+    """Return the last non-None finish_reason seen across buffered stream chunks."""
+    finish_reason: str | None = None
+    for chunk in chunks:
+        for choice in chunk.data.get("choices") or []:
+            if isinstance(choice, dict) and choice.get("finish_reason") is not None:
+                finish_reason = str(choice["finish_reason"])
+    return finish_reason
 
 
 def provider_error_to_api_error(exc: ProviderError) -> APIError:
@@ -516,6 +536,7 @@ class ProviderCall:
             output_text=text,
             tool_calls=tool_calls,
             payload=result.payload,
+            finish_reason=_extract_plain_finish_reason(result.payload),
             settlement=settlement,
         )
 
@@ -622,6 +643,7 @@ class ProviderCall:
             output_text=_answer_text(chunks),
             tool_calls=meter.tool_calls,
             buffered_chunks=chunks,
+            finish_reason=_extract_stream_finish_reason(chunks),
             disconnected=disconnected,
             settlement=self.charge(model, usage),
         )
@@ -700,15 +722,40 @@ class LiveStream:
         """Return True if this is not the model that was tried first."""
         return self.model.id != self.ctx.first_choice_id
 
-    async def events(self, *, include_usage: bool) -> AsyncIterator[str]:
+    async def events(
+        self,
+        *,
+        include_usage: bool,
+        on_complete: Callable[
+            [str, str, str, Usage, str | None, list[dict[str, Any]]],
+            Coroutine[Any, Any, Any],
+        ]
+        | None = None,
+    ) -> AsyncIterator[str]:
         """Yield server-sent events: the chunks already read, then new ones as they arrive.
 
         A failure is sent as an error event without ``[DONE]``, because HTTP 200 has
         already been sent. However the stream ends, the team is charged for what was
-        received and the provider connection is closed.
+        received and the provider connection is closed. If ``on_complete`` is provided,
+        it is scheduled in the background only after a clean completion.
         """
+        visible_parts: list[str] = []
+        finish_reason: str | None = None
+
+        def _collect_visible(chunk: StreamChunk) -> None:
+            nonlocal finish_reason
+            for choice in chunk.data.get("choices") or []:
+                if not isinstance(choice, dict):
+                    continue
+                if choice.get("finish_reason") is not None:
+                    finish_reason = str(choice["finish_reason"])
+                delta = choice.get("delta")
+                if isinstance(delta, dict) and isinstance(delta.get("content"), str):
+                    visible_parts.append(delta["content"])
+
         try:
             for chunk in self.chunks:
+                _collect_visible(chunk)
                 if include_usage or not chunk.is_usage_only:
                     yield _sse(chunk.data)
             while not await self.ctx.raw_request.is_disconnected():
@@ -719,6 +766,18 @@ class LiveStream:
                     self.completed = True
                     self._record(self.ctx.record_success(self.model, self.decision))
                     yield "data: [DONE]\n\n"
+                    if on_complete is not None:
+                        final_usage = self.meter.total(self.call.request, truncated=False)
+                        self.ctx.spawn(
+                            on_complete(
+                                "".join(visible_parts),
+                                self.model.provider,
+                                self.model.id,
+                                final_usage,
+                                finish_reason,
+                                self.meter.tool_calls,
+                            )
+                        )
                     return
                 except TimeoutError:
                     self._record(self.ctx.record_failure(self.model, self.decision))
@@ -734,6 +793,7 @@ class LiveStream:
                     yield _sse_error(f"Provider {exc.provider} failed mid-stream: {exc.message}")
                     return
                 self.meter.add(chunk)
+                _collect_visible(chunk)
                 if include_usage or not chunk.is_usage_only:
                     yield _sse(chunk.data)
         finally:

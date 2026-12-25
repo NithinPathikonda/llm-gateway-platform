@@ -69,7 +69,7 @@ def _key_row(blocked_topics: list[str] | None = None) -> dict[str, Any]:
         "token_budget": None,
         "blocked_topics": blocked_topics or [],
         "cache_enabled": False,
-        "cache_threshold": 0.95,
+        "cache_threshold": 0.90,
         "cache_ttl_s": 3600,
         "default_route_id": 1,
         "routes": [{"id": 1, "name": "default", "policy": "cheapest", "allowed_models": None}],

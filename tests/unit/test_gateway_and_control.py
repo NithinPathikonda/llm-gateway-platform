@@ -49,7 +49,7 @@ class FakeAuthDB:
                 "token_budget": None,
                 "blocked_topics": [],
                 "cache_enabled": True,
-                "cache_threshold": 0.95,
+                "cache_threshold": 0.90,
                 "cache_ttl_s": 3600,
             }
         }
@@ -122,7 +122,7 @@ class _FakeConn:
                 "token_budget": None,
                 "blocked_topics": list(args[2]),
                 "cache_enabled": True,
-                "cache_threshold": 0.95,
+                "cache_threshold": 0.90,
                 "cache_ttl_s": 3600,
             }
             return new_id

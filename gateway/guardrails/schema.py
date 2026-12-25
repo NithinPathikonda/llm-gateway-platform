@@ -15,7 +15,7 @@ import copy
 import json
 import re
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Coroutine
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -466,6 +466,11 @@ async def run_schema_completion(
     *,
     stream: bool,
     include_usage: bool,
+    on_valid_answer: Callable[
+        [str, str, str, Usage, str | None, list[dict[str, Any]]],
+        Coroutine[Any, Any, Any],
+    ]
+    | None = None,
 ) -> Response:
     """Get an answer, check it against the schema, and repair it at most once.
 
@@ -509,6 +514,17 @@ async def run_schema_completion(
             )
 
     headers = ctx.headers(result.provider, result.model, fallback=result.fallback)
+    if on_valid_answer is not None and clean_json is not None:
+        ctx.spawn(
+            on_valid_answer(
+                clean_json,
+                result.provider,
+                result.model,
+                usage,
+                result.finish_reason or "stop",
+                result.tool_calls,
+            )
+        )
     if not stream:
         payload = _plain_payload(result, clean_json, usage, repaired=repaired)
         return JSONResponse(status_code=200, content=payload, headers=headers)

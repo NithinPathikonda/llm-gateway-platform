@@ -91,7 +91,7 @@ class _SimpleDB:
                         "token_budget": None,
                         "blocked_topics": [],
                         "cache_enabled": True,
-                        "cache_threshold": 0.95,
+                        "cache_threshold": 0.90,
                         "cache_ttl_s": 3600,
                         "default_route_id": 1,
                     }
