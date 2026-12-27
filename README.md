@@ -259,14 +259,6 @@ Postgres runs on Neon; everything else runs on Railway. Create a Redis database 
 - The refund agent's daily limit is shared by all visitors.
 - When many requests arrive in the same instant, the added delay can go above 50 ms (see [Load test](#load-test)).
 
-## AI usage log
+## AI usage
 
-This is my project. I decided what to build and how it should behave, tested it, and released it. I used AI coding tools along the way, and I want to be clear about what they did.
-
-| Who | What |
-|---|---|
-| **Me** | Owned the project from start to finish: set the direction, made the final decisions, handled testing, and managed the accounts, keys, deployment and releases |
-| **Gemini** | Wrote most of the implementation and its first tests: the gateway, limits, guardrails, cache, traces, refund agent and MCP server. Also did a security review |
-| **Claude** | Planned the design, reviewed each part, fixed bugs, and wrote the prompts, evals and team pages, the load test and most of these documents |
-
-Each part was tested before it was merged, including against real models.
+This is my project. I set the direction, made the final decisions, tested it and released it. I used AI coding tools to write code, and I reviewed the results.
