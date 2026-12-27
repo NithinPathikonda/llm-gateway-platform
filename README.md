@@ -261,11 +261,11 @@ Postgres runs on Neon; everything else runs on Railway. Create a Redis database 
 
 ## AI usage log
 
-This project was built with AI coding tools, and I want to be clear about that.
+This is my project. I decided what to build and how it should behave, tested it, and released it. I used AI coding tools along the way, and I want to be clear about what they did.
 
 | Who | What |
 |---|---|
-| **Me** | Set the direction, made the final decisions, and managed the accounts, keys and releases |
+| **Me** | Owned the project from start to finish: set the direction, made the final decisions, handled testing, and managed the accounts, keys, deployment and releases |
 | **Gemini** | Wrote most of the implementation and its first tests: the gateway, limits, guardrails, cache, traces, refund agent and MCP server. Also did a security review |
 | **Claude** | Planned the design, reviewed each part, fixed bugs, and wrote the prompts, evals and team pages, the load test and most of these documents |
 
